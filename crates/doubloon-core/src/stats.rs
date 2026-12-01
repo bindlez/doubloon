@@ -266,30 +266,36 @@ pub struct SessionSummary {
 /// clocks, so they are excluded: a 12-second replay clock is not a date.
 pub fn sessions(events: &[ChestEvent], limit: usize) -> Vec<SessionSummary> {
     use crate::model::Disposition;
+    use std::collections::HashMap;
+    // This runs on every dashboard poll, so grouping is indexed: scanning the
+    // growing vector for each event is quadratic on a long ledger.
     let mut grouped: Vec<SessionSummary> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
     for e in events {
         let at = e.opened_at as i64;
         if at <= 1_000_000_000 {
             continue;
         }
-        let entry = match grouped.iter_mut().find(|s| s.match_id == e.match_id) {
-            Some(s) => s,
-            None => {
-                grouped.push(SessionSummary {
-                    match_id: e.match_id.clone(),
-                    first: at,
-                    last: at,
-                    chests: 0,
-                    normal: 0,
-                    rare: 0,
-                    sprite: 0,
-                    broken: 0,
-                    minutes: 0,
-                    per_hour: None,
-                });
-                grouped.last_mut().expect("just pushed")
-            }
+        let slot = if let Some(&i) = index.get(&e.match_id) {
+            i
+        } else {
+            grouped.push(SessionSummary {
+                match_id: e.match_id.clone(),
+                first: at,
+                last: at,
+                chests: 0,
+                normal: 0,
+                rare: 0,
+                sprite: 0,
+                broken: 0,
+                minutes: 0,
+                per_hour: None,
+            });
+            let i = grouped.len() - 1;
+            index.insert(e.match_id.clone(), i);
+            i
         };
+        let entry = &mut grouped[slot];
         entry.first = entry.first.min(at);
         entry.last = entry.last.max(at);
         entry.chests += 1;

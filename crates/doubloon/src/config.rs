@@ -68,6 +68,16 @@ impl Config {
         self.cooldown_ms = self.cooldown_ms.clamp(500, 10_000);
         self.ocr_scale = self.ocr_scale.clamp(1, 5);
         self.offset = self.offset.clamp(0, 400);
+        // An empty needle matches every top-level window. "No filter" has to be
+        // None, not a blank string.
+        if let Some(w) = &self.window {
+            let trimmed = w.trim();
+            self.window = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
         if self.roi.validate().is_err() {
             self.roi = NormRect::default();
         }

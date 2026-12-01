@@ -244,8 +244,11 @@ fn respond(
         503 => "Service Unavailable",
         _ => "OK",
     };
+    // The dashboard is local, but it is still a browser origin. A page CSP
+    // means a bad string in the ledger or an OCR reading cannot pull in a remote
+    // script or image; blob: is needed by the Setup frame preview.
     let mut head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
         body.len()
     );
     for (k, v) in extra {
