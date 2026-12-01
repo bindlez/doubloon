@@ -96,12 +96,11 @@ function renderSession() {
         <tr><td>Rare chest</td><td class="num">${fmt(t.rare)}</td></tr>
         <tr><td>Sprite chest</td><td class="num">${fmt(t.sprite)}</td></tr>
         ${t.unknown ? `<tr><td>Unclassified</td><td class="num">${fmt(t.unknown)}</td></tr>` : ''}
-        <tr><td>Broken (smashed, not searched)</td><td class="num">${fmt(t.broken)}</td></tr>
       </table>
       <p class="note" style="margin-top:10px">
         Source: ${fmt(t.ocr)} live · ${fmt(t.manual)} manual · ${fmt(t.replay)} replay.
-        The in-game quest counter only counts <i>searched</i> chests, which is why the
-        broken row is kept separate.
+        ${t.broken ? `Of these, ${fmt(t.broken)} were smashed and not searched; they are still in
+        their type row above. ` : ''}The in-game quest counter only counts <i>searched</i> chests.
       </p>
     </div>`;
 }

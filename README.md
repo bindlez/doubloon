@@ -134,7 +134,7 @@ No OCR path writes to the ledger. Applying a reading is one POST per press.
 
 ## Measured cost
 
-`doubloon bench` on a 1920×1080 composited Fortnite window, release build:
+`doubloon bench` on a composited 1920×1080 window, release build:
 
 | Stage | Cost | Notes |
 | --- | --- | --- |
@@ -150,7 +150,7 @@ The sampling rate is the only real knob, and it is deliberately low: a chest
 pop-up lives for seconds, so 3 Hz is plenty and 30 Hz would cost ten times the CPU
 for latency nobody can perceive. The first version of this gate waited for the
 region to go *still* before reading, which a live 3D scene never does — measured at
-1,003 captures and zero reads in 45 seconds of play. The gate fires on change,
+1,003 captures and zero reads in a 45-second run. The gate fires on change,
 rate-limited, on a `THREAD_PRIORITY_BELOW_NORMAL` worker. When the game is not
 foreground it captures nothing and runs no OCR.
 
@@ -187,7 +187,8 @@ Rules that exist because of specific failures:
 The in-game quest counter is the oracle: it counts searched normal, rare and
 Sprite chests separately. Doubloon keeps `disposition` on every row, so a mismatch
 is explainable rather than mysterious — broken chests are counted by the ledger and
-not by the quest.
+not by the quest. The token odds count every chest row, smashed or not: a smashed
+chest still drops its contents, so only the quest counter treats them differently.
 
 ## The odds
 

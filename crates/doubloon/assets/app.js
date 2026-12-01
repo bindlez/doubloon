@@ -946,18 +946,20 @@ function renderInsights() {
   const ins = state.insights || {};
   const now = state.now || Math.floor(Date.now() / 1000);
   const total = t.chests || 0;
+  // Broken is a disposition, not a fourth container type: those rows are
+  // already inside normal/rare/sprite. Adding a broken slice made this donut
+  // total 1,091 while the rest of the app said 1,046.
   const mix = [
     ['Normal', t.normal || 0, 'var(--gold)'],
     ['Rare', t.rare || 0, 'var(--violet)'],
     ['Sprite', t.sprite || 0, 'var(--green)'],
-    ['Broken (not searched)', t.broken || 0, 'var(--dim)'],
+    ...(t.unknown ? [['Unclassified', t.unknown, 'var(--dim)']] : []),
   ];
-  const sum = mix.reduce((a, [, n]) => a + n, 0);
   const legend = mix
     .map(
       ([label, n, color]) =>
         `<div><i style="background:${color}"></i>${esc(label)}
-          <b>${fmt(n)}${sum ? ' · ' + Math.round((n / sum) * 100) + '%' : ''}</b></div>`,
+          <b>${fmt(n)}${total ? ' · ' + Math.round((n / total) * 100) + '%' : ''}</b></div>`,
     )
     .join('');
 
@@ -1001,7 +1003,9 @@ function renderInsights() {
     <div class="charts">
       <div class="card">
         <h2>What you have been opening</h2>
-        <div class="donut-wrap">${donut(mix, sum)}<div class="legend">${legend}</div></div>
+        <div class="donut-wrap">${donut(mix, total)}<div class="legend">${legend}</div></div>
+        ${t.broken ? `<p class="note" style="margin-top:10px">Of these, ${fmt(t.broken)} were
+          smashed and not searched. They are counted in their type above, not as a separate slice.</p>` : ''}
       </div>
       <div class="card">
         <h2>Collection</h2>

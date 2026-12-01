@@ -412,6 +412,9 @@ mod tests {
         assert_eq!(t.ocr, 1);
         // Only the live row is a session; the two replay rows are not.
         assert_eq!(t.matches, 1);
+        // Types partition chests; broken is a disposition inside them, not a
+        // fifth slice. The Insights donut relies on this identity.
+        assert_eq!(t.by_type().iter().sum::<u64>(), t.chests);
         // Replay rows are match-relative and must not poison the time window.
         assert_eq!(t.first_unix, Some(1_700_000_000));
     }
