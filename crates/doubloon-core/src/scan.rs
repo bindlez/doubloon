@@ -9,10 +9,7 @@
 //! no track is longer than 500, so "43,200 / 80,000" can never be mistaken for
 //! "level 43 of 100".
 
-use crate::passes::def;
-
-/// A number on a pass screen has to be plausible as a level or a track length.
-pub const MAX_TRACK: u32 = 500;
+use crate::passes::{def, MAX_TRACK};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reading {

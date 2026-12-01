@@ -143,7 +143,7 @@ No OCR path writes to the ledger. Applying a reading is one POST per press.
 | OCR, 2× upscale | **12.5 ms** | One pass per *changed* frame, at the capture rate. |
 | Idle (game not foreground) | **0.0 ms of CPU in a 12 s run** | No capture, no OCR, just a window check twice a second. |
 | **Playing, at 3 Hz** | **3.9% of one core** | The number that matters: the loop is reading, not sleeping. |
-| Full-screen scan (manual) | **13–120 ms** | Only when you press Read screen. A 1080p client area reads in tens of milliseconds. |
+| Full-screen scan (manual) | **13–120 ms** | Only when you press Read screen. A 1080p client area measured about a tenth of a second. |
 | Release binary | **~830 KB** | No runtime, no model files, no installer. |
 
 The sampling rate is the only real knob, and it is deliberately low: a chest
@@ -265,6 +265,9 @@ other than the loopback page you are reading. There is no account and no cloud.
   OCR language can be pinned in `config.json`.
 - **The pass parser knows the words it knows.** A localized pass screen will show
   its text and boxes but will not produce a reading; type the level instead.
+- **The pass reader has not seen a live Fortnite pass screen.** It is verified on
+  rendered text in `selftest` and on a synthetic pass window; a real screen with
+  Fortnite's fonts, background and layout is the first test only you can run.
 - **Exclusive fullscreen cannot be captured.** Windowed fullscreen is required.
 - **The overlay's pixels have not been photographed here.** Its geometry, fonts
   and click-through styles are exercised, but whether it reads well over your HUD

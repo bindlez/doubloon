@@ -64,6 +64,10 @@ pub struct PassState {
 /// last reward is labelled as such.
 pub const MAX_LEVEL: u32 = 10_000;
 
+/// Longest track the editor and the screen reader accept. One owner: the scanner
+/// refusing 501 while the editor accepts it is how a real level gets lost.
+pub const MAX_TRACK: u32 = 500;
+
 #[derive(Default, Clone, Copy)]
 pub struct Update {
     pub level: Option<u32>,
@@ -84,7 +88,7 @@ pub fn resolve(saved: Option<&PassState>, update: Update) -> Result<PassState, &
         if t == 0 {
             return Err("track length must be at least 1");
         }
-        target = t.min(500);
+        target = t.min(MAX_TRACK);
     }
     let base = saved.map(|s| s.level).unwrap_or(0) as i64;
     let level = match (update.level, update.delta) {

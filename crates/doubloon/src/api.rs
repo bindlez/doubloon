@@ -318,11 +318,13 @@ fn insights_json(
     let tz = crate::sys::local_offset_secs();
     let local_midnight = (now + tz).div_euclid(86_400) * 86_400 - tz;
     // A minute of lead-in so a burst session (every chest in the same second)
-    // still draws a rise instead of a filled rectangle at full height.
-    let curve_from = if session_count > 0 {
-        session_start.saturating_sub(60)
+    // still draws a rise instead of a filled rectangle at full height. With no
+    // session, the curve stays empty: filling it with the last hour made a card
+    // labelled "This session" show 22 chests while the session counter said 0.
+    let curve = if session_count > 0 {
+        stats::cumulative(events, session_start.saturating_sub(60), now, 24)
     } else {
-        now - 3_600
+        Vec::new()
     };
     let ladder = [
         10u64, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000,
@@ -334,7 +336,7 @@ fn insights_json(
     json!({
         "hourly": stats::hourly(events, now, 12),
         "daily": stats::daily(events, now, tz, 7),
-        "curve": stats::cumulative(events, curve_from, now, 24),
+        "curve": curve,
         "streak_days": streak_days,
         "longest_streak": longest_streak,
         "best_streak": stats::best_streak(events),

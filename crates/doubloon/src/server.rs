@@ -24,6 +24,7 @@ use doubloon_core::vision::{classify_popup, Frame, PxRect};
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const APP_JS: &str = include_str!("../assets/app.js");
+const SCAN_JS: &str = include_str!("../assets/scan.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
 
 pub fn start(ctx: Arc<Ctx>) -> std::io::Result<String> {
@@ -130,6 +131,13 @@ fn handle(mut stream: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             APP_JS.as_bytes(),
             &[],
         ),
+        ("GET", "/scan.js") => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            SCAN_JS.as_bytes(),
+            &[],
+        ),
         ("GET", "/app.css") => respond(
             &mut stream,
             200,
@@ -192,7 +200,11 @@ fn handle(mut stream: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                     &[("Content-Disposition", &disposition)],
                 )
             }
-            Err(e) => respond_json(&mut stream, &json!({ "ok": false, "error": e })),
+            Err(e) => respond_json_status(
+                &mut stream,
+                400,
+                &json!({ "ok": false, "error": e }),
+            ),
         },
         ("POST", "/api/config") => match save_config(ctx, &body) {
             Ok(v) => respond_json(&mut stream, &v),
@@ -261,8 +273,12 @@ fn respond(
 }
 
 fn respond_json(stream: &mut TcpStream, value: &Value) -> std::io::Result<()> {
+    respond_json_status(stream, 200, value)
+}
+
+fn respond_json_status(stream: &mut TcpStream, status: u16, value: &Value) -> std::io::Result<()> {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
-    respond(stream, 200, "application/json", &body, &[])
+    respond(stream, status, "application/json", &body, &[])
 }
 
 fn with_ledger<T>(ctx: &Ctx, f: impl FnOnce(&mut doubloon_core::Ledger) -> T) -> T {
@@ -356,8 +372,8 @@ struct PassRequest {
     delta: Option<i32>,
 }
 
-/// Set or nudge one pass. A level is clamped to the track, so a stray "+1" on a
-/// finished pass cannot invent progress past its last reward.
+/// Set or nudge one pass. Levels are never clamped to the track (that lives in
+/// `passes::resolve`); shortening a track keeps the earned level visible.
 fn set_pass(ctx: &Ctx, body: &[u8]) -> Result<Value, String> {
     let req: PassRequest = serde_json::from_slice(body).map_err(|e| e.to_string())?;
     let def = doubloon_core::passes::def(&req.id)
@@ -406,51 +422,81 @@ fn toggle_overlay(ctx: &Ctx, body: &[u8]) -> Result<Value, String> {
     Ok(api::state(ctx))
 }
 
-/// Capture the game's client area (or the desktop) for the calibration view.
-fn grab_frame(ctx: &Ctx) -> Result<(Frame, String), String> {
+struct Grabbed {
+    frame: Frame,
+    source: &'static str,
+    note: String,
+}
+
+/// The one owner of "read the game's client area, or the desktop". Calibration,
+/// the Scan tab and the OCR test all depend on this geometry; two copies of it
+/// had already started to drift.
+fn grab_client(ctx: &Ctx) -> Result<Grabbed, String> {
     let cfg = ctx.cfg.read().map(|c| c.clone()).unwrap_or_default();
     let mut capturer = capture::Capturer::new()?;
-    // Calibration runs from a browser, which is by definition on top of the
-    // game. Ask the window for its own surface first; fall back to the desktop
-    // only when that is refused.
-    let (frame, w, note) = match capture::find_window(cfg.window.as_deref()) {
+    // Every entry point is clicked from a browser, which is by definition on top
+    // of the game. Ask the window for its own surface first; fall back to the
+    // desktop only when that is refused.
+    let (frame, source, note, _client) = match capture::find_window(cfg.window.as_deref()) {
         Some(g) => match capture::client_rect(g.hwnd) {
             Some((x, y, w, h)) => match capturer.grab_window(g.hwnd, 0, 0, w, h) {
                 Ok(f) if capture::looks_blank(&f) => {
                     return Err(
                         "the game window came back black — it is minimised or on a protected \
-                         surface. Bring it on screen and grab again."
+                         surface. Bring it on screen and try again."
                             .to_string(),
                     )
                 }
-                Ok(f) => (f, w, format!("{} · {w}×{h} · window surface", g.title.trim())),
+                Ok(f) => (
+                    f,
+                    "window",
+                    format!("{} · {w}×{h} · window surface", g.title.trim()),
+                    (w, h),
+                ),
                 Err(e) => (
                     capturer.grab(x, y, w, h)?,
-                    w,
+                    "desktop",
                     format!("{} · {w}×{h} · desktop ({e})", g.title.trim()),
+                    (w, h),
                 ),
             },
-            None => (capturer.grab(0, 0, 1280, 720)?, 1280, "window has no client area".to_string()),
+            None => (
+                capturer.grab(0, 0, 1280, 720)?,
+                "desktop",
+                "window has no client area".to_string(),
+                (1280, 720),
+            ),
         },
         None => unsafe {
             let w = crate::sys::GetSystemMetrics(0).max(640);
             let h = crate::sys::GetSystemMetrics(1).max(480);
             (
                 capturer.grab(0, 0, w, h)?,
-                w,
+                "desktop",
                 "no game window — showing the desktop".to_string(),
+                (w, h),
             )
         },
     };
+    Ok(Grabbed {
+        frame,
+        source,
+        note,
+    })
+}
+
+/// Capture for the calibration view: the client surface, scaled to a sane BMP.
+fn grab_frame(ctx: &Ctx) -> Result<(Frame, String), String> {
+    let grabbed = grab_client(ctx)?;
     // Keep the payload sane: a 4K screenshot as a BMP is 33 MB.
     let target = 1400;
-    let factor = ((w as f32) / target as f32).ceil().max(1.0) as usize;
+    let factor = ((grabbed.frame.w as f32) / target as f32).ceil().max(1.0) as usize;
     let frame = if factor > 1 {
-        downscale(&frame, factor)
+        downscale(&grabbed.frame, factor)
     } else {
-        frame
+        grabbed.frame
     };
-    Ok((frame, note))
+    Ok((frame, grabbed.note))
 }
 
 fn downscale(frame: &Frame, factor: usize) -> Frame {
@@ -524,7 +570,15 @@ fn test_read(ctx: &Ctx) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::header_safe;
+    use super::{csv_field, header_safe};
+
+    #[test]
+    fn csv_fields_are_quoted_only_when_needed() {
+        assert_eq!(csv_field("plain"), "plain");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("two\nlines"), "\"two\nlines\"");
+    }
 
     #[test]
     fn header_values_are_percent_encoded() {
@@ -542,46 +596,17 @@ mod tests {
 /// asks the user which reading to keep.
 fn scan_screen(ctx: &Ctx) -> Result<Value, String> {
     let cfg = ctx.cfg.read().map(|c| c.clone()).unwrap_or_default();
-    let mut capturer = capture::Capturer::new()?;
-    let (frame, source, note, client) = match capture::find_window(cfg.window.as_deref()) {
-        Some(game) => {
-            let (gx, gy, cw, ch) = capture::client_rect(game.hwnd)
-                .ok_or_else(|| "the game window has no client area".to_string())?;
-            match capturer.grab_window(game.hwnd, 0, 0, cw, ch) {
-                Ok(f) if capture::looks_blank(&f) => {
-                    return Err(
-                        "the game window came back black — it is minimised or on a protected \
-                         surface. Bring it on screen and read again."
-                            .to_string(),
-                    )
-                }
-                Ok(f) => (
-                    f,
-                    "window",
-                    format!("{} · {}×{} · window surface", game.title.trim(), cw, ch),
-                    (cw, ch),
-                ),
-                Err(e) => {
-                    let f = capturer.grab(gx, gy, cw, ch)?;
-                    (f, "desktop", format!("desktop ({e})"), (cw, ch))
-                }
-            }
-        }
-        None => unsafe {
-            let w = crate::sys::GetSystemMetrics(0).max(640);
-            let h = crate::sys::GetSystemMetrics(1).max(480);
-            (
-                capturer.grab(0, 0, w, h)?,
-                "desktop",
-                "no game window — scanned the desktop".to_string(),
-                (w, h),
-            )
-        },
-    };
+    let grabbed = grab_client(ctx)?;
+    let frame = grabbed.frame;
+    let source = grabbed.source;
+    let note = grabbed.note;
     if capture::looks_blank(&frame) {
         return Err("the screen came back black — it may be locked".to_string());
     }
 
+    // Ask the engine for its limit only after COM is up: before init, the
+    // dimension query silently falls back to a guess.
+    let ocr = Ocr::new(cfg.ocr_language.as_deref())?;
     // The OCR engine refuses images past 2600 px on a side, so a 4K screen is
     // scaled down for reading but the preview keeps the same aspect ratio.
     let max = Ocr::max_dimension().max(640) as usize;
@@ -595,7 +620,6 @@ fn scan_screen(ctx: &Ctx) -> Result<Value, String> {
         frame.clone()
     };
 
-    let ocr = Ocr::new(cfg.ocr_language.as_deref())?;
     let started = std::time::Instant::now();
     let lines = ocr.read_lines(&scan_frame)?;
     let ms = started.elapsed().as_millis() as u32;
@@ -644,7 +668,6 @@ fn scan_screen(ctx: &Ctx) -> Result<Value, String> {
         "note": note,
         "language": ocr.language,
         "frame": { "w": scan_frame.w, "h": scan_frame.h },
-        "client": { "w": client.0, "h": client.1 },
     }))
 }
 
@@ -697,14 +720,25 @@ fn export(ctx: &Ctx, query: &str) -> Result<(String, &'static str, Vec<u8>), Str
                 out.into_bytes(),
             ))
         }
-        _ => {
-            let bytes = std::fs::read(ctx.paths.ledger()).unwrap_or_default();
+        "jsonl" => {
+            // Hold the ledger lock while reading: the live worker appends to this
+            // file, and an export must not stop in the middle of a line.
+            let _ledger = ctx.ledger.lock().unwrap_or_else(|e| e.into_inner());
+            let bytes = match std::fs::read(ctx.paths.ledger()) {
+                Ok(b) => b,
+                // A fresh install has no ledger yet; an empty export is honest.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(format!("could not read the ledger: {e}")),
+            };
             Ok((
                 format!("doubloon-ledger-{day}.jsonl"),
                 "application/x-ndjson",
                 bytes,
             ))
         }
+        other => Err(format!(
+            "unknown export format {other:?} — use jsonl or csv"
+        )),
     }
 }
 
