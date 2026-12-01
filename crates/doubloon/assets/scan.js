@@ -37,7 +37,7 @@ function renderScan() {
           <span class="note">from “${esc(p.evidence)}”</span>
         </div>
         ${usable
-          ? `<button class="action" data-use-pass="${esc(p.id)}" data-level="${p.level ?? ''}" data-target="${p.target ?? ''}">Use</button>`
+          ? `<button class="action" data-use-pass="${esc(p.id)}" data-level="${p.level ?? ''}" data-target="${p.target ?? ''}" aria-label="Use ${esc(p.label)} ${values}">Use</button>`
           : `<span class="note">no pass id on this screen</span>`}
       </div>`;
     })

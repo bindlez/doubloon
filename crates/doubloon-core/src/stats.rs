@@ -173,6 +173,9 @@ pub struct Totals {
     pub replay: u64,
     pub ocr: u64,
     pub manual: u64,
+    /// Live matches, the same rows `sessions` groups. Replay rows carry
+    /// match-relative clocks and are not sessions, so counting their ids here
+    /// made the "latest 12 of N" footnote disagree with the table.
     pub matches: usize,
     pub first_unix: Option<i64>,
     pub last_unix: Option<i64>,
@@ -211,8 +214,10 @@ pub fn totals<'a>(events: impl Iterator<Item = &'a ChestEvent>) -> Totals {
             t.first_unix = Some(t.first_unix.map_or(at, |v: i64| v.min(at)));
             t.last_unix = Some(t.last_unix.map_or(at, |v: i64| v.max(at)));
         }
-        if !matches.contains(&e.match_id.as_str()) {
-            matches.push(&e.match_id);
+        if matches!(e.source, Source::Ocr | Source::Manual) && at > 1_000_000_000 {
+            if !matches.contains(&e.match_id.as_str()) {
+                matches.push(&e.match_id);
+            }
         }
     }
     t.matches = matches.len();
@@ -254,10 +259,6 @@ pub struct SessionSummary {
     pub first: i64,
     pub last: i64,
     pub chests: u64,
-    pub normal: u64,
-    pub rare: u64,
-    pub sprite: u64,
-    pub broken: u64,
     pub minutes: u64,
     pub per_hour: Option<f64>,
 }
@@ -265,7 +266,6 @@ pub struct SessionSummary {
 /// Newest-first history of live sessions. Replay rows carry match-relative
 /// clocks, so they are excluded: a 12-second replay clock is not a date.
 pub fn sessions(events: &[ChestEvent], limit: usize) -> Vec<SessionSummary> {
-    use crate::model::Disposition;
     use std::collections::HashMap;
     // This runs on every dashboard poll, so grouping is indexed: scanning the
     // growing vector for each event is quadratic on a long ledger.
@@ -273,7 +273,7 @@ pub fn sessions(events: &[ChestEvent], limit: usize) -> Vec<SessionSummary> {
     let mut index: HashMap<String, usize> = HashMap::new();
     for e in events {
         let at = e.opened_at as i64;
-        if at <= 1_000_000_000 {
+        if at <= 1_000_000_000 || !matches!(e.source, Source::Ocr | Source::Manual) {
             continue;
         }
         let slot = if let Some(&i) = index.get(&e.match_id) {
@@ -284,10 +284,6 @@ pub fn sessions(events: &[ChestEvent], limit: usize) -> Vec<SessionSummary> {
                 first: at,
                 last: at,
                 chests: 0,
-                normal: 0,
-                rare: 0,
-                sprite: 0,
-                broken: 0,
                 minutes: 0,
                 per_hour: None,
             });
@@ -299,15 +295,6 @@ pub fn sessions(events: &[ChestEvent], limit: usize) -> Vec<SessionSummary> {
         entry.first = entry.first.min(at);
         entry.last = entry.last.max(at);
         entry.chests += 1;
-        match e.container_type {
-            ContainerType::Normal => entry.normal += 1,
-            ContainerType::Rare => entry.rare += 1,
-            ContainerType::Sprite => entry.sprite += 1,
-            ContainerType::Unknown => {}
-        }
-        if e.disposition == Disposition::Broken {
-            entry.broken += 1;
-        }
     }
     for s in &mut grouped {
         s.minutes = ((s.last - s.first).max(0) / 60) as u64;
@@ -423,7 +410,8 @@ mod tests {
         assert_eq!(t.sprite, 1);
         assert_eq!(t.replay, 2);
         assert_eq!(t.ocr, 1);
-        assert_eq!(t.matches, 2);
+        // Only the live row is a session; the two replay rows are not.
+        assert_eq!(t.matches, 1);
         // Replay rows are match-relative and must not poison the time window.
         assert_eq!(t.first_unix, Some(1_700_000_000));
     }
@@ -583,7 +571,7 @@ mod tests {
         assert_eq!(got[0].match_id, "b", "newest first");
         assert_eq!(got[0].chests, 2);
         assert_eq!(got[1].match_id, "a");
-        assert_eq!((got[1].chests, got[1].rare), (3, 1));
+        assert_eq!(got[1].chests, 3);
         assert_eq!(got[1].minutes, 2);
         assert!(got.iter().all(|s| s.match_id != "replay"));
     }

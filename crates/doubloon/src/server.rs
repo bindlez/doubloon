@@ -25,6 +25,7 @@ use doubloon_core::vision::{classify_popup, Frame, PxRect};
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const APP_JS: &str = include_str!("../assets/app.js");
 const SCAN_JS: &str = include_str!("../assets/scan.js");
+const SESSION_JS: &str = include_str!("../assets/session.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
 
 pub fn start(ctx: Arc<Ctx>) -> std::io::Result<String> {
@@ -136,6 +137,13 @@ fn handle(mut stream: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             200,
             "text/javascript; charset=utf-8",
             SCAN_JS.as_bytes(),
+            &[],
+        ),
+        ("GET", "/session.js") => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            SESSION_JS.as_bytes(),
             &[],
         ),
         ("GET", "/app.css") => respond(
@@ -431,53 +439,63 @@ struct Grabbed {
 /// The one owner of "read the game's client area, or the desktop". Calibration,
 /// the Scan tab and the OCR test all depend on this geometry; two copies of it
 /// had already started to drift.
-fn grab_client(ctx: &Ctx) -> Result<Grabbed, String> {
+fn grab_client(
+    ctx: &Ctx,
+    region: Option<(i32, i32, i32, i32)>,
+) -> Result<Grabbed, String> {
     let cfg = ctx.cfg.read().map(|c| c.clone()).unwrap_or_default();
     let mut capturer = capture::Capturer::new()?;
     // Every entry point is clicked from a browser, which is by definition on top
     // of the game. Ask the window for its own surface first; fall back to the
     // desktop only when that is refused.
-    let (frame, source, note, _client) = match capture::find_window(cfg.window.as_deref()) {
+    let (frame, source, note) = match capture::find_window(cfg.window.as_deref()) {
         Some(g) => match capture::client_rect(g.hwnd) {
-            Some((x, y, w, h)) => match capturer.grab_window(g.hwnd, 0, 0, w, h) {
-                Ok(f) if capture::looks_blank(&f) => {
-                    return Err(
-                        "the game window came back black — it is minimised or on a protected \
-                         surface. Bring it on screen and try again."
-                            .to_string(),
-                    )
+            Some((gx, gy, cw, ch)) => {
+                // A region is client-relative, exactly like the OCR test's ROI.
+                let (rx, ry, rw, rh) = region.unwrap_or((0, 0, cw, ch));
+                let (rw, rh) = (rw.min(cw - rx).max(1), rh.min(ch - ry).max(1));
+                match capturer.grab_window(g.hwnd, rx, ry, rw, rh) {
+                    Ok(f) => (
+                        f,
+                        "window",
+                        format!("{} · {rw}×{rh} · window surface", g.title.trim()),
+                    ),
+                    Err(e) => (
+                        capturer.grab(gx + rx, gy + ry, rw, rh)?,
+                        "desktop",
+                        format!("{} · {rw}×{rh} · desktop ({e})", g.title.trim()),
+                    ),
                 }
-                Ok(f) => (
-                    f,
-                    "window",
-                    format!("{} · {w}×{h} · window surface", g.title.trim()),
-                    (w, h),
-                ),
-                Err(e) => (
-                    capturer.grab(x, y, w, h)?,
-                    "desktop",
-                    format!("{} · {w}×{h} · desktop ({e})", g.title.trim()),
-                    (w, h),
-                ),
-            },
+            }
             None => (
                 capturer.grab(0, 0, 1280, 720)?,
                 "desktop",
                 "window has no client area".to_string(),
-                (1280, 720),
             ),
         },
         None => unsafe {
-            let w = crate::sys::GetSystemMetrics(0).max(640);
-            let h = crate::sys::GetSystemMetrics(1).max(480);
+            let (x, y, w, h) = region.unwrap_or((
+                0,
+                0,
+                crate::sys::GetSystemMetrics(0).max(640),
+                crate::sys::GetSystemMetrics(1).max(480),
+            ));
             (
-                capturer.grab(0, 0, w, h)?,
+                capturer.grab(x, y, w, h)?,
                 "desktop",
                 "no game window — showing the desktop".to_string(),
-                (w, h),
             )
         },
     };
+    // One definition of "blank" for calibration, scanning and the OCR test; a
+    // desktop fallback can be black too (locked screen) and used to slip through.
+    if capture::looks_blank(&frame) {
+        return Err(
+            "the screen came back black — the window may be minimised or protected, or the \
+             screen is locked"
+                .to_string(),
+        );
+    }
     Ok(Grabbed {
         frame,
         source,
@@ -487,7 +505,7 @@ fn grab_client(ctx: &Ctx) -> Result<Grabbed, String> {
 
 /// Capture for the calibration view: the client surface, scaled to a sane BMP.
 fn grab_frame(ctx: &Ctx) -> Result<(Frame, String), String> {
-    let grabbed = grab_client(ctx)?;
+    let grabbed = grab_client(ctx, None)?;
     // Keep the payload sane: a 4K screenshot as a BMP is 33 MB.
     let target = 1400;
     let factor = ((grabbed.frame.w as f32) / target as f32).ceil().max(1.0) as usize;
@@ -536,19 +554,12 @@ fn test_read(ctx: &Ctx) -> Result<Value, String> {
     let cfg = ctx.cfg.read().map(|c| c.clone()).unwrap_or_default();
     let game = capture::find_window(cfg.window.as_deref())
         .ok_or_else(|| "no game window found — start Fortnite, or set a window name".to_string())?;
-    let (gx, gy, cw, ch) =
+    let (_, _, cw, ch) =
         capture::client_rect(game.hwnd).ok_or_else(|| "game window has no client area".to_string())?;
     let roi: PxRect = cfg.roi.to_pixels(cw, ch);
-    let mut capturer = capture::Capturer::new()?;
-    // Same reasoning as Grab frame: this is clicked from the dashboard, so the
-    // browser is in front. Read the game's own surface, not the desktop.
-    let (frame, source) = match capturer.grab_window(game.hwnd, roi.x, roi.y, roi.w, roi.h) {
-        Ok(f) if capture::looks_blank(&f) => {
-            return Err("the game window came back black — it is minimised or protected".to_string())
-        }
-        Ok(f) => (f, "window"),
-        Err(_) => (capturer.grab(gx + roi.x, gy + roi.y, roi.w, roi.h)?, "desktop"),
-    };
+    let grabbed = grab_client(ctx, Some((roi.x, roi.y, roi.w, roi.h)))?;
+    let frame = grabbed.frame;
+    let source = grabbed.source;
     let upscaled = frame.scaled(cfg.ocr_scale.max(1));
     let ocr = Ocr::new(cfg.ocr_language.as_deref())?;
     let started = std::time::Instant::now();
@@ -570,7 +581,7 @@ fn test_read(ctx: &Ctx) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{csv_field, header_safe};
+    use super::{csv_field, export_format, header_safe};
 
     #[test]
     fn csv_fields_are_quoted_only_when_needed() {
@@ -578,6 +589,14 @@ mod tests {
         assert_eq!(csv_field("a,b"), "\"a,b\"");
         assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(csv_field("two\nlines"), "\"two\nlines\"");
+    }
+
+    #[test]
+    fn export_format_accepts_only_known_formats() {
+        assert_eq!(export_format("format=csv").unwrap(), "csv");
+        assert_eq!(export_format("x=1&format=jsonl").unwrap(), "jsonl");
+        assert_eq!(export_format("").unwrap(), "jsonl");
+        assert!(export_format("format=bogus").is_err());
     }
 
     #[test]
@@ -596,13 +615,10 @@ mod tests {
 /// asks the user which reading to keep.
 fn scan_screen(ctx: &Ctx) -> Result<Value, String> {
     let cfg = ctx.cfg.read().map(|c| c.clone()).unwrap_or_default();
-    let grabbed = grab_client(ctx)?;
+    let grabbed = grab_client(ctx, None)?;
     let frame = grabbed.frame;
     let source = grabbed.source;
     let note = grabbed.note;
-    if capture::looks_blank(&frame) {
-        return Err("the screen came back black — it may be locked".to_string());
-    }
 
     // Ask the engine for its limit only after COM is up: before init, the
     // dimension query silently falls back to a guess.
@@ -675,10 +691,7 @@ fn scan_screen(ctx: &Ctx) -> Result<Value, String> {
 /// JSONL; the CSV is built from the folded rows so a compacted ledger still
 /// exports every chest it knows about.
 fn export(ctx: &Ctx, query: &str) -> Result<(String, &'static str, Vec<u8>), String> {
-    let format = query
-        .split('&')
-        .find_map(|p| p.strip_prefix("format="))
-        .unwrap_or("jsonl");
+    let format = export_format(query)?;
     let day = &time::format_utc(time::now_unix())[..10];
     match format {
         "csv" => {
@@ -720,7 +733,7 @@ fn export(ctx: &Ctx, query: &str) -> Result<(String, &'static str, Vec<u8>), Str
                 out.into_bytes(),
             ))
         }
-        "jsonl" => {
+        _ => {
             // Hold the ledger lock while reading: the live worker appends to this
             // file, and an export must not stop in the middle of a line.
             let _ledger = ctx.ledger.lock().unwrap_or_else(|e| e.into_inner());
@@ -736,9 +749,19 @@ fn export(ctx: &Ctx, query: &str) -> Result<(String, &'static str, Vec<u8>), Str
                 bytes,
             ))
         }
-        other => Err(format!(
-            "unknown export format {other:?} — use jsonl or csv"
-        )),
+    }
+}
+
+/// `format=` is a closed list. Unknown values are a bad request rather than a
+/// quiet JSONL download, so a typo cannot look like it worked.
+fn export_format(query: &str) -> Result<&str, String> {
+    match query
+        .split('&')
+        .find_map(|p| p.strip_prefix("format="))
+        .unwrap_or("jsonl")
+    {
+        f @ ("jsonl" | "csv") => Ok(f),
+        other => Err(format!("unknown export format {other:?} — use jsonl or csv")),
     }
 }
 

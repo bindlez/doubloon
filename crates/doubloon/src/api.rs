@@ -384,6 +384,20 @@ mod tests {
     }
 
     #[test]
+    fn no_session_means_an_empty_curve() {
+        let now = 1_700_000_000;
+        let v = insights_json(&[], 0, now, now, 0);
+        assert!(v["curve"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_running_session_draws_a_curve() {
+        let now = 1_700_000_000;
+        let v = insights_json(&[], 3, now, now - 600, 3);
+        assert!(!v["curve"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
     fn replay_rows_do_not_invent_a_multiplier() {
         let schedule = Schedule::embedded();
         let mut e = ChestEvent::live("m", 1, 0, ContainerType::Normal);
