@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: build and test (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build (release)
+        run: cargo build --release
+      - name: Test (workspace)
+        run: cargo test --workspace
+
+  docs:
+    name: readme assets exist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every README image is in the repository
+        run: |
+          set -e
+          for img in $(grep -o 'docs/screens/[a-z0-9_-]*\.png' README.md | sort -u); do
+            test -s "$img" || { echo "missing $img"; exit 1; }
+          done

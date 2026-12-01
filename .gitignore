@@ -1,0 +1,16 @@
+/target
+
+# Ledgers, config backups and atomic temp files stay on the machine that made them.
+*.jsonl
+*.bak
+*.tmp
+*.pdb
+
+# Scratch research and experiments, kept locally and out of the published tree.
+/freebuff
+.freebuff/
+/feasibility/
+/spike/
+__pycache__/
+*.pyc
+*.zip

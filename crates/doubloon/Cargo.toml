@@ -1,0 +1,28 @@
+[package]
+name = "doubloon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A Fortnite companion that costs no frames: native capture, native OCR, an event-driven overlay."
+
+[[bin]]
+name = "doubloon"
+path = "src/main.rs"
+
+[dependencies]
+doubloon-core = { path = "../doubloon-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# WinRT only: Windows' own OCR engine and the bitmap type it eats. Every Win32
+# call in this binary is declared by hand in `sys.rs`, so there is no wrapper
+# between the hot loop and the OS.
+windows = { version = "=0.58.0", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Security_Cryptography",
+    "Storage_Streams",
+] }
