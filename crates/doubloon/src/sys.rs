@@ -11,6 +11,7 @@
 
 use std::ffi::c_void;
 
+pub type HANDLE = *mut c_void;
 pub type HWND = *mut c_void;
 pub type HDC = *mut c_void;
 pub type HBITMAP = *mut c_void;
@@ -195,6 +196,10 @@ pub const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
 
 pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
+pub const EVENT_MODIFY_STATE: u32 = 0x0002;
+pub const WAIT_OBJECT_0: u32 = 0;
+pub const ERROR_ALREADY_EXISTS: u32 = 183;
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -237,7 +242,10 @@ extern "system" {
     pub fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
     pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
     pub fn ClientToScreen(hwnd: HWND, point: *mut POINT) -> BOOL;
-    pub fn EnumWindows(cb: Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>, lp: LPARAM) -> BOOL;
+    pub fn EnumWindows(
+        cb: Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>,
+        lp: LPARAM,
+    ) -> BOOL;
     pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
     pub fn IsIconic(hwnd: HWND) -> BOOL;
     pub fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max: i32) -> i32;
@@ -253,7 +261,12 @@ extern "system" {
     pub fn TranslateMessage(msg: *const MSG) -> BOOL;
     pub fn DispatchMessageW(msg: *const MSG) -> LRESULT;
     pub fn PostQuitMessage(code: i32);
-    pub fn SetTimer(hwnd: HWND, id: usize, ms: u32, cb: Option<unsafe extern "system" fn(HWND, u32, usize, u32)>) -> usize;
+    pub fn SetTimer(
+        hwnd: HWND,
+        id: usize,
+        ms: u32,
+        cb: Option<unsafe extern "system" fn(HWND, u32, usize, u32)>,
+    ) -> usize;
     pub fn KillTimer(hwnd: HWND, id: usize) -> BOOL;
     pub fn UpdateLayeredWindow(
         hwnd: HWND,
@@ -287,7 +300,17 @@ extern "system" {
         offset: u32,
     ) -> HBITMAP;
     pub fn SelectObject(dc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
-    pub fn BitBlt(dst: HDC, x: i32, y: i32, w: i32, h: i32, src: HDC, sx: i32, sy: i32, rop: u32) -> BOOL;
+    pub fn BitBlt(
+        dst: HDC,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        src: HDC,
+        sx: i32,
+        sy: i32,
+        rop: u32,
+    ) -> BOOL;
     pub fn DeleteObject(obj: HGDIOBJ) -> BOOL;
     pub fn DeleteDC(dc: HDC) -> BOOL;
     pub fn CreateFontW(
@@ -334,12 +357,10 @@ pub fn local_offset_secs() -> i64 {
     unsafe {
         let mut st = SYSTEMTIME::default();
         GetLocalTime(&mut st);
-        let days = doubloon_core::time::days_from_civil(
-            st.year as i32,
-            st.month as u32,
-            st.day as u32,
-        );
-        let local = days * 86_400 + st.hour as i64 * 3_600 + st.minute as i64 * 60 + st.second as i64;
+        let days =
+            doubloon_core::time::days_from_civil(st.year as i32, st.month as u32, st.day as u32);
+        let local =
+            days * 86_400 + st.hour as i64 * 3_600 + st.minute as i64 * 60 + st.second as i64;
         local - doubloon_core::time::now_unix()
     }
 }
@@ -371,6 +392,18 @@ extern "system" {
         size: *mut u32,
     ) -> BOOL;
     pub fn Sleep(ms: u32);
+    /// A named manual-reset event: the eye's stop signal, and its
+    /// single-instance lock in one object.
+    pub fn CreateEventW(
+        attrs: *mut c_void,
+        manual_reset: BOOL,
+        initial: BOOL,
+        name: *const u16,
+    ) -> HANDLE;
+    pub fn OpenEventW(access: u32, inherit: BOOL, name: *const u16) -> HANDLE;
+    pub fn SetEvent(event: HANDLE) -> BOOL;
+    pub fn WaitForSingleObject(handle: HANDLE, ms: u32) -> u32;
+    pub fn GetLastError() -> u32;
 }
 
 #[link(name = "ole32")]

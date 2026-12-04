@@ -28,18 +28,32 @@ pub struct NormRect {
 
 impl Default for NormRect {
     fn default() -> Self {
-        // The chest-XP pop-up sits above the crosshair, roughly two-thirds down
-        // and centred. A sane starting point, but the user should calibrate.
+        // This season's chest pop-up is a bare `+600XP` toast in the
+        // notification column right of centre — about 0.66 across and 0.30 down
+        // on a 1080p client area — not the panel above the crosshair it used to
+        // be. The column drifts a little with HUD scale and the toast prints on
+        // two nearby rows, so the region covers the whole column rather than one
+        // tight box.
         NormRect {
-            x: 0.33,
-            y: 0.55,
-            w: 0.34,
-            h: 0.12,
+            x: 0.48,
+            y: 0.14,
+            w: 0.46,
+            h: 0.36,
         }
     }
 }
 
 impl NormRect {
+    /// The region Doubloon shipped while the pop-up was a panel above the
+    /// crosshair. Nothing prints there any more, so a config still holding this
+    /// exact value is carrying a stale default, not a choice of its own.
+    pub const LEGACY_DEFAULT: NormRect = NormRect {
+        x: 0.33,
+        y: 0.55,
+        w: 0.34,
+        h: 0.12,
+    };
+
     pub fn validate(&self) -> Result<(), &'static str> {
         let ok = |v: f64| v.is_finite() && (0.0..=1.0).contains(&v);
         if !(ok(self.x) && ok(self.y) && ok(self.w) && ok(self.h)) {
@@ -113,12 +127,7 @@ impl Frame {
         for px in bgra.chunks_exact_mut(4) {
             px[3] = 255;
         }
-        Frame {
-            w,
-            h,
-            stride,
-            bgra,
-        }
+        Frame { w, h, stride, bgra }
     }
 
     pub fn fill(&mut self, r: u8, g: u8, b: u8) {
@@ -156,6 +165,43 @@ impl Frame {
             let n = w * 4;
             if src + n <= self.bgra.len() {
                 out.bgra[dst..dst + n].copy_from_slice(&self.bgra[src..src + n]);
+            }
+        }
+        out
+    }
+
+    /// Box-average downscale, for a frame bigger than the OCR engine accepts.
+    pub fn downscaled(&self, factor: usize) -> Frame {
+        if factor <= 1 {
+            return self.clone();
+        }
+        let w = (self.w / factor).max(1);
+        let h = (self.h / factor).max(1);
+        let mut out = Frame::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = [0u32; 3];
+                let mut n = 0u32;
+                for sy in 0..factor {
+                    for sx in 0..factor {
+                        let px = self.pixel(
+                            (x * factor + sx).min(self.w - 1),
+                            (y * factor + sy).min(self.h - 1),
+                        );
+                        acc[0] += px.0 as u32;
+                        acc[1] += px.1 as u32;
+                        acc[2] += px.2 as u32;
+                        n += 1;
+                    }
+                }
+                let n = n.max(1);
+                out.set_pixel(
+                    x,
+                    y,
+                    (acc[0] / n) as u8,
+                    (acc[1] / n) as u8,
+                    (acc[2] / n) as u8,
+                );
             }
         }
         out
@@ -211,6 +257,33 @@ pub fn frame_hash(frame: &Frame) -> u64 {
         }
     }
     hash
+}
+
+/// A 16×9 luma thumbnail: 144 bytes instead of a second 8 MB frame. It answers
+/// "does this screen still look the same", with enough tolerance for the shimmer
+/// of a video background and none for a screen that changed.
+pub fn thumb(frame: &Frame) -> [u8; 16 * 9] {
+    let mut out = [0u8; 16 * 9];
+    let bw = (frame.w / 16).max(1);
+    let bh = (frame.h / 9).max(1);
+    for by in 0..9 {
+        for bx in 0..16 {
+            let x = (bx * bw + bw / 2).min(frame.w - 1);
+            let y = (by * bh + bh / 2).min(frame.h - 1);
+            let i = y * frame.stride + x * 4;
+            let sum = frame.bgra[i] as u32 + frame.bgra[i + 1] as u32 + frame.bgra[i + 2] as u32;
+            out[by * 16 + bx] = (sum / 3) as u8;
+        }
+    }
+    out
+}
+
+/// How many of the 144 cells moved by more than a visible amount.
+pub fn thumb_diff(a: &[u8; 16 * 9], b: &[u8; 16 * 9]) -> usize {
+    a.iter()
+        .zip(b)
+        .filter(|(x, y)| x.abs_diff(**y) > 12)
+        .count()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,9 +424,17 @@ impl Debouncer {
 
     /// Feed it every read. Returns true exactly once per pop-up episode.
     pub fn accept(&mut self, is_chest: bool, now_ms: u64) -> bool {
-        if !is_chest {
+        self.accept_count(usize::from(is_chest), now_ms) > 0
+    }
+
+    /// The same rule for a frame that held more than one pop-up: chests opened
+    /// back-to-back can leave two toasts on screen together, so the episode
+    /// counts every distinct toast in the frame that opened it. Returns how
+    /// many of `hits` to count now (normally all of them, or none).
+    pub fn accept_count(&mut self, hits: usize, now_ms: u64) -> usize {
+        if hits == 0 {
             self.blank_since_fire = true;
-            return false;
+            return 0;
         }
         let settled = match self.last_fire {
             Some(last) => now_ms.saturating_sub(last) >= self.min_gap_ms,
@@ -362,9 +443,9 @@ impl Debouncer {
         if self.blank_since_fire && settled {
             self.last_fire = Some(now_ms);
             self.blank_since_fire = false;
-            true
+            hits
         } else {
-            false
+            0
         }
     }
 
@@ -396,19 +477,38 @@ mod tests {
     #[test]
     fn the_popup_shapes_we_expect() {
         assert_eq!(classify_popup("+600 XP CHEST"), Some(ContainerType::Normal));
-        assert_eq!(classify_popup("+900 XP SPRITE CHEST"), Some(ContainerType::Sprite));
-        assert_eq!(classify_popup("+600 XP RARE CHEST"), Some(ContainerType::Rare));
-        assert_eq!(classify_popup("+1,200 XP CHEST"), Some(ContainerType::Normal));
+        assert_eq!(
+            classify_popup("+900 XP SPRITE CHEST"),
+            Some(ContainerType::Sprite)
+        );
+        assert_eq!(
+            classify_popup("+600 XP RARE CHEST"),
+            Some(ContainerType::Rare)
+        );
+        assert_eq!(
+            classify_popup("+1,200 XP CHEST"),
+            Some(ContainerType::Normal)
+        );
         // OCR noise: punctuation, case, line breaks.
-        assert_eq!(classify_popup(" +600  xp\nCHEST "), Some(ContainerType::Normal));
-        assert_eq!(classify_popup("+600 XP CHEST!"), Some(ContainerType::Normal));
+        assert_eq!(
+            classify_popup(" +600  xp\nCHEST "),
+            Some(ContainerType::Normal)
+        );
+        assert_eq!(
+            classify_popup("+600 XP CHEST!"),
+            Some(ContainerType::Normal)
+        );
     }
 
     #[test]
     fn lookalikes_do_not_count() {
         assert_eq!(classify_popup("+600 XP AMMO BOX"), None);
         assert_eq!(classify_popup("+50 XP"), None);
-        assert_eq!(classify_popup("Open 3 chests"), None, "quest tracker wording");
+        assert_eq!(
+            classify_popup("Open 3 chests"),
+            None,
+            "quest tracker wording"
+        );
         assert_eq!(classify_popup("ELIMINATED"), None);
         assert_eq!(classify_popup(""), None);
         assert_eq!(classify_popup("   "), None);
@@ -421,14 +521,21 @@ mod tests {
         assert_eq!(classify_popup("Open 25 Chests"), None);
         assert_eq!(classify_popup("Collect 12 chests in a single match"), None);
         // But OCR may pluralise the pop-up itself; XP evidence keeps it.
-        assert_eq!(classify_popup("+600 XP CHESTS"), Some(ContainerType::Normal));
+        assert_eq!(
+            classify_popup("+600 XP CHESTS"),
+            Some(ContainerType::Normal)
+        );
     }
 
     #[test]
     fn a_moving_scene_is_read() {
         // The live failure: 5 Hz, every frame different, 150 ms minimum gap.
         let mut g = ChangeGate::new(150);
-        assert_eq!(g.observe(1, 0), GateEvent::Idle, "first sight is a baseline");
+        assert_eq!(
+            g.observe(1, 0),
+            GateEvent::Idle,
+            "first sight is a baseline"
+        );
         let mut fires = 0;
         for i in 1..=10u64 {
             if g.observe(i + 1, i * 200) == GateEvent::Fire {
@@ -479,6 +586,19 @@ mod tests {
     }
 
     #[test]
+    fn two_toasts_in_one_frame_are_two_chests() {
+        let mut d = Debouncer::new(400);
+        assert_eq!(
+            d.accept_count(2, 0),
+            2,
+            "both toasts belong to this episode"
+        );
+        assert_eq!(d.accept_count(2, 500), 0, "the same two, still on screen");
+        assert_eq!(d.accept_count(0, 1_000), 0);
+        assert_eq!(d.accept_count(1, 1_500), 1, "a new episode counts again");
+    }
+
+    #[test]
     fn normalised_regions_survive_resolution_and_hud_scale() {
         let r = NormRect::default();
         assert!(r.validate().is_ok());
@@ -506,7 +626,12 @@ mod tests {
 
     #[test]
     fn pixels_clamp_inside_the_client_area() {
-        let r = PxRect { x: -20, y: 2000, w: 5000, h: 5000 };
+        let r = PxRect {
+            x: -20,
+            y: 2000,
+            w: 5000,
+            h: 5000,
+        };
         let c = r.clamp(1920, 1080);
         assert!(c.x >= 0 && c.y < 1080);
         assert!(c.x + c.w <= 1920);
@@ -546,7 +671,12 @@ mod tests {
         let mut f = Frame::new(100, 50);
         f.fill(0, 0, 0);
         f.set_pixel(20, 10, 255, 0, 0);
-        let c = f.crop(PxRect { x: 10, y: 5, w: 40, h: 20 });
+        let c = f.crop(PxRect {
+            x: 10,
+            y: 5,
+            w: 40,
+            h: 20,
+        });
         assert_eq!((c.w, c.h), (40, 20));
         let (r, g, b) = c.pixel(10, 5);
         assert_eq!((r, g, b), (255, 0, 0));

@@ -157,13 +157,27 @@ mod tests {
         .unwrap();
         assert_eq!(shrunk.level, 43, "shrinking the track keeps the level");
         assert_eq!(shrunk.target, 20);
-        let restored = resolve(Some(&shrunk), Update { target: Some(100), ..Update::default() }).unwrap();
+        let restored = resolve(
+            Some(&shrunk),
+            Update {
+                target: Some(100),
+                ..Update::default()
+            },
+        )
+        .unwrap();
         assert_eq!(restored.level, 43);
     }
 
     #[test]
     fn zero_is_not_a_track_length() {
-        assert!(resolve(None, Update { target: Some(0), ..Update::default() }).is_err());
+        assert!(resolve(
+            None,
+            Update {
+                target: Some(0),
+                ..Update::default()
+            }
+        )
+        .is_err());
     }
 
     #[test]
@@ -172,9 +186,23 @@ mod tests {
             level: 3,
             target: 45,
         };
-        let down = resolve(Some(&saved), Update { delta: Some(-10), ..Update::default() }).unwrap();
+        let down = resolve(
+            Some(&saved),
+            Update {
+                delta: Some(-10),
+                ..Update::default()
+            },
+        )
+        .unwrap();
         assert_eq!(down.level, 0);
-        let up = resolve(Some(&saved), Update { level: Some(u32::MAX), ..Update::default() }).unwrap();
+        let up = resolve(
+            Some(&saved),
+            Update {
+                level: Some(u32::MAX),
+                ..Update::default()
+            },
+        )
+        .unwrap();
         assert_eq!(up.level, MAX_LEVEL);
     }
 }

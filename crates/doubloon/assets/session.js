@@ -8,6 +8,20 @@
 
 function renderSession() {
   const t = state.totals;
+  const otherReplay = Math.max(0, (t.replay_source || 0) - (t.replay || 0));
+  const team = state.team || { observed: 0, players: [] };
+  const teamCard = team.observed
+    ? `<div class="card">
+        <h2>Team chests <span class="note">observed</span></h2>
+        <p class="note">Opened by squadmates the replay could see. This is a floor
+        (<b>≥</b>), not a full team total, and is never added to your totals or
+        token odds.</p>
+        <table>
+          <tr><th>player</th><th class="num">chests</th></tr>
+          ${(team.players || []).map((x) => `<tr><td>${esc(x.player)}</td><td class="num">${fmt(x.chests)}</td></tr>`).join('')}
+        </table>
+      </div>`
+    : '';
   const s = state.session;
   const live = state.live;
   const n50 = state.odds.chests_to_50;
@@ -55,6 +69,8 @@ function renderSession() {
         <div class="v" style="font-size:16px">${ago(s.last_hit)}</div><div class="n">${fmt(n50)} chests to 50%</div></div>
     </div>
 
+    ${teamCard}
+
     <div class="card">
       <h2>Sessions</h2>
       ${sessionRows}
@@ -98,7 +114,8 @@ function renderSession() {
         ${t.unknown ? `<tr><td>Unclassified</td><td class="num">${fmt(t.unknown)}</td></tr>` : ''}
       </table>
       <p class="note" style="margin-top:10px">
-        Source: ${fmt(t.ocr)} live · ${fmt(t.manual)} manual · ${fmt(t.replay)} replay.
+        Source in this goal table: ${fmt(t.ocr)} live · ${fmt(t.manual)} manual · ${fmt(t.replay)} replay.
+        ${otherReplay ? `${fmt(otherReplay)} more replay chest${otherReplay === 1 ? '' : 's'} in Reload/Blitz are in History, outside this table. ` : ''}
         ${t.broken ? `Of these, ${fmt(t.broken)} were smashed and not searched; they are still in
         their type row above. ` : ''}The in-game quest counter only counts <i>searched</i> chests.
       </p>

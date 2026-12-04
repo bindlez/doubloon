@@ -8,14 +8,18 @@
 
 mod api;
 mod bench;
-mod capture;
-mod config;
+mod calib;
+mod capture_cli;
 mod live;
-mod ocr;
 mod overlay;
+mod replay_cli;
 mod selftest;
 mod server;
-mod sys;
+mod study;
+
+// Capture, config, OCR and the Win32 bindings are a library now, so
+// `doubloon-eye` reads the game with the same code instead of a copy of it.
+pub use doubloon::{capture, config, feed, ocr, sys};
 
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -26,6 +30,16 @@ use doubloon_core::time;
 fn main() {
     capture::make_dpi_aware();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `--help` and `--version` are commands, not the default `run`. Before
+    // this guard, `doubloon --help` started a dashboard and blocked forever.
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("doubloon {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        usage();
+        return;
+    }
     let command = args
         .iter()
         .find(|a| !a.starts_with('-'))
@@ -40,6 +54,8 @@ fn main() {
                 1
             }
         },
+        "replay" => replay_cli::run(&args),
+        "capture" | "captures" => capture_cli::run(&args),
         "bench" => bench::run(&args),
         "selftest" => selftest::run(),
         "where" => {
@@ -68,12 +84,22 @@ fn usage() {
         "doubloon {} — Treasure Hunters chest tracker\n\
          \n\
          USAGE\n\
+         \x20 doubloon --version\n\
+         \x20 doubloon help | --help\n\
          \x20 doubloon run [--port N] [--no-overlay] [--no-open] [--no-live] [--window NAME]\n\
+         \x20 doubloon replay <transcript.json> [--dry-run] [--force] [--live-match ID]\n\
+         \x20 doubloon capture [--minutes N] [--interval-ms N] [--dir PATH]\n\
+         \x20 doubloon captures [--dir PATH] [--out PATH]\n\
          \x20 doubloon bench\n\
          \x20 doubloon selftest\n\
          \x20 doubloon where\n\
          \n\
-         run starts the live counter and serves the dashboard on 127.0.0.1.",
+         run starts the live counter and serves the dashboard on 127.0.0.1.\n\
+         replay imports a finished match from a replay transcript and replaces\n\
+         what the live counter saw in that match.\n\
+         capture records the game window for N minutes and writes a report, a\n\
+         labelled dataset and parser fixtures; captures rebuilds that bundle\n\
+         from an existing session without recording.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -83,7 +109,9 @@ fn run(args: &[String]) -> Result<(), String> {
     let (mut cfg, warnings) = config::load(&paths.config());
 
     if let Some(p) = flag(args, "--port") {
-        cfg.port = p.parse().map_err(|_| format!("--port {p:?} is not a number"))?;
+        cfg.port = p
+            .parse()
+            .map_err(|_| format!("--port {p:?} is not a number"))?;
     }
     if let Some(w) = flag(args, "--window") {
         cfg.window = Some(w);
@@ -114,6 +142,11 @@ fn run(args: &[String]) -> Result<(), String> {
         port: cfg.port,
         warnings: Mutex::new(warnings),
         scan: Mutex::new(None),
+        scan_quests: Mutex::new(Vec::new()),
+        scan_quests_at: Mutex::new(0),
+        derived: Mutex::new(None),
+        study: Arc::new(study::Study::new(cfg_slot.clone(), &paths)),
+        calib: Arc::new(calib::Calibration::new(cfg_slot.clone(), paths.clone())),
     });
 
     if !paths.config().exists() {
@@ -125,7 +158,11 @@ fn run(args: &[String]) -> Result<(), String> {
         capture::open_in_browser(&origin);
     }
 
-    println!("Doubloon {} — {}", env!("CARGO_PKG_VERSION"), schedule.season_label);
+    println!(
+        "Doubloon {} — {}",
+        env!("CARGO_PKG_VERSION"),
+        schedule.season_label
+    );
     println!("  dashboard  {origin}");
     println!("  ledger     {}", paths.ledger().display());
     println!(

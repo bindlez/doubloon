@@ -1,0 +1,132 @@
+/* Local season card. Kept separate from the dashboard so the share surface can
+   disappear without touching the app's layout. */
+
+.share-btn .share-label {
+  font: 600 11px/1 ui-sans-serif, "Segoe UI", system-ui, sans-serif;
+  letter-spacing: .03em;
+}
+
+.share-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(3, 5, 10, .78);
+  backdrop-filter: blur(10px);
+}
+
+.share-dialog {
+  width: min(100%, 980px);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid var(--line, #232d3e);
+  border-radius: 20px;
+  background:
+    radial-gradient(700px 280px at 90% -10%, rgba(232, 189, 99, .10), transparent 70%),
+    linear-gradient(160deg, #141b29, #0a0e17 74%);
+  box-shadow: 0 34px 110px rgba(0, 0, 0, .7);
+}
+
+.share-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 16px;
+}
+
+.share-head .kicker {
+  color: var(--gold, #e8bd63);
+  font: 10px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+
+.share-head h2 {
+  margin: 5px 0 0;
+  color: var(--text, #f1ebdd);
+  font: 600 26px/1.1 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  letter-spacing: -.02em;
+}
+
+.share-close {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line, #232d3e);
+  border-radius: 9px;
+  background: #0b1019;
+  color: var(--muted, #9aa5b5);
+  font: 18px/1 ui-monospace, Consolas, monospace;
+  cursor: pointer;
+}
+
+.share-close:hover,
+.share-close:focus-visible {
+  color: var(--text, #f1ebdd);
+  border-color: var(--gold-dim, #6b5425);
+  outline: none;
+}
+
+.share-frame {
+  overflow: hidden;
+  border: 1px solid var(--line, #232d3e);
+  border-radius: 14px;
+  background: #070910;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, .35);
+}
+
+.share-frame canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1200 / 630;
+}
+
+.share-fallback {
+  margin: 12px 2px 0;
+  color: var(--muted, #9aa5b5);
+  font: 11px/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.share-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+.share-actions .note {
+  color: var(--dim, #677386);
+  font-size: 11px;
+}
+
+.share-actions .action {
+  min-width: 138px;
+}
+
+body.share-open {
+  overflow: hidden;
+}
+
+@media (max-width: 620px) {
+  .share-modal { padding: 10px; }
+  .share-dialog { padding: 15px; border-radius: 15px; }
+  .share-head h2 { font-size: 21px; }
+  .share-actions .action { width: 100%; }
+  .share-btn .share-label { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .share-dialog { animation: share-rise .18s ease-out; }
+  @keyframes share-rise {
+    from { opacity: 0; transform: translateY(8px) scale(.995); }
+    to { opacity: 1; transform: none; }
+  }
+}

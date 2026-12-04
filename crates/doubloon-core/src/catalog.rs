@@ -170,7 +170,6 @@ pub fn item(id: &str) -> Option<&'static Item> {
     CATALOG.iter().find(|i| i.id == id)
 }
 
-
 /// A reference to a catalogue entry. Aliased so the function signature below
 /// does not shadow the struct `Item` with the iterator's associated type.
 pub type ItemRef = &'static Item;
@@ -251,7 +250,9 @@ mod tests {
 
     #[test]
     fn gizmos_aggregate_to_epics_one_in_127() {
-        let sum: f64 = in_category(Category::Gizmo).map(|i| i.category.rate()).sum();
+        let sum: f64 = in_category(Category::Gizmo)
+            .map(|i| i.category.rate())
+            .sum();
         assert!((1.0 / sum - 127.0).abs() < 0.01, "1 in {}", 1.0 / sum);
     }
 
@@ -272,7 +273,10 @@ mod tests {
 
     #[test]
     fn lookup_by_id_works() {
-        assert_eq!(item("vehicle-gwagon").map(|i| i.name), Some("Mercedes-AMG G 63 G-Wagon"));
+        assert_eq!(
+            item("vehicle-gwagon").map(|i| i.name),
+            Some("Mercedes-AMG G 63 G-Wagon")
+        );
         assert!(item("nope").is_none());
     }
 }

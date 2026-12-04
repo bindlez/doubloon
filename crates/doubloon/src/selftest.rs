@@ -71,15 +71,25 @@ pub fn run() -> i32 {
         let result = (|| -> Result<String, String> {
             {
                 let mut l = Ledger::open(&path).map_err(|e| e.to_string())?;
-                let mut live = doubloon_core::ChestEvent::live("m1", 1, time::now_unix(), ContainerType::Normal);
+                let mut live = doubloon_core::ChestEvent::live(
+                    "m1",
+                    1,
+                    time::now_unix(),
+                    ContainerType::Normal,
+                );
                 live.opened_at = time::now_unix() as f64;
-                l.append(Record::Chest { event: live }).map_err(|e| e.to_string())?;
+                l.append(Record::Chest { event: live })
+                    .map_err(|e| e.to_string())?;
                 let mut replay = doubloon_core::ChestEvent::live("m1", 2, 0, ContainerType::Normal);
                 replay.source = Source::Replay;
                 replay.opened_at = 12.0;
-                l.append(Record::Chest { event: replay }).map_err(|e| e.to_string())?;
-                l.append(Record::Supersede { match_id: "m1".into(), source: Source::Ocr })
+                l.append(Record::Chest { event: replay })
                     .map_err(|e| e.to_string())?;
+                l.append(Record::Supersede {
+                    match_id: "m1".into(),
+                    source: Source::Ocr,
+                })
+                .map_err(|e| e.to_string())?;
                 l.append(Record::Find {
                     find: TreasureFind {
                         item_id: "jam-london".into(),
@@ -134,18 +144,21 @@ pub fn run() -> i32 {
         Ok("5 cases + gate".to_string())
     });
 
-    failures += check("capture: the screen can be read", || -> Result<String, String> {
-        let mut capturer = Capturer::new()?;
-        let frame = capturer.grab(0, 0, 64, 64)?;
-        if frame.w != 64 || frame.h != 64 {
-            return Err("wrong frame size".into());
-        }
-        let hash = frame_hash(&frame);
-        if hash == 0 {
-            return Err("fingerprint is zero".into());
-        }
-        Ok(format!("64×64, fingerprint {hash:016x}"))
-    });
+    failures += check(
+        "capture: the screen can be read",
+        || -> Result<String, String> {
+            let mut capturer = Capturer::new()?;
+            let frame = capturer.grab(0, 0, 64, 64)?;
+            if frame.w != 64 || frame.h != 64 {
+                return Err("wrong frame size".into());
+            }
+            let hash = frame_hash(&frame);
+            if hash == 0 {
+                return Err("fingerprint is zero".into());
+            }
+            Ok(format!("64×64, fingerprint {hash:016x}"))
+        },
+    );
 
     failures += check("OCR: a recognizer is installed", || {
         let langs = ocr::available_languages();
@@ -176,20 +189,75 @@ pub fn run() -> i32 {
                     let path = dir.join("ledger.jsonl");
                     let _ = std::fs::remove_file(&path);
                     let mut ledger = Ledger::open(&path).map_err(|e| e.to_string())?;
-                    let event =
-                        doubloon_core::ChestEvent::live("selftest".to_string(), 1, time::now_unix(), kind);
+                    let event = doubloon_core::ChestEvent::live(
+                        "selftest".to_string(),
+                        1,
+                        time::now_unix(),
+                        kind,
+                    );
                     ledger
                         .append(Record::Chest { event })
                         .map_err(|e| e.to_string())?;
                     let chests = doubloon_core::stats::totals(ledger.events().iter()).chests;
                     let _ = std::fs::remove_file(&path);
                     if chests != 1 {
-                        return Err(format!("read {:?} but the ledger counted {chests}", text.trim()));
+                        return Err(format!(
+                            "read {:?} but the ledger counted {chests}",
+                            text.trim()
+                        ));
                     }
                     Ok(format!("read {:?} → {kind:?} → 1 ledger row", text.trim()))
                 }
                 None => Err(format!("read {:?} and did not count it", text.trim())),
             }
+        },
+    );
+
+    failures += check(
+        "vision: auto-setup finds the pop-up region",
+        || -> Result<String, String> {
+            let frame = synth_popup("+600 XP CHEST")?;
+            let engine = Ocr::new(None)?;
+            let lines = engine.read_lines(&frame)?;
+            let core_lines: Vec<doubloon_core::screen::Line> = lines
+                .iter()
+                .map(|l| doubloon_core::screen::Line {
+                    text: l.text.clone(),
+                    x: l.x,
+                    y: l.y,
+                    w: l.w as i32,
+                    h: l.h as i32,
+                })
+                .collect();
+            let hit = doubloon_core::screen::chest(&core_lines).ok_or_else(|| {
+                format!(
+                    "read {:?} but found no chest pop-up",
+                    lines
+                        .iter()
+                        .map(|l| l.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                )
+            })?;
+            let w = frame.w as i32;
+            let h = frame.h as i32;
+            let roi = doubloon_core::screen::chest_roi(&hit, w, h);
+            roi.validate().map_err(|e| e.to_string())?;
+            // The region has to read the pop-up it came from, or auto-setup is
+            // worse than the manual box it replaces.
+            let px = roi.to_pixels(w, h);
+            let cx = hit.bbox.x + hit.bbox.w / 2;
+            let cy = hit.bbox.y + hit.bbox.h / 2;
+            if cx < px.x || cx > px.x + px.w || cy < px.y || cy > px.y + px.h {
+                return Err(format!("region {px:?} does not cover popup {:?}", hit.bbox));
+            }
+            Ok(format!(
+                "read {:?} → {:.0}% · region {}×{}",
+                hit.text,
+                hit.confidence * 100.0,
+                px.w,
+                px.h
+            ))
         },
     );
 
@@ -279,7 +347,12 @@ fn synth_lines(lines: &[(&str, i32, i32, i32)], w: i32, h: i32) -> Result<Frame,
         let old_obj = SelectObject(mem, dib as HGDIOBJ);
 
         let brush = CreateSolidBrush(0x0012_1418);
-        let rect = RECT { left: 0, top: 0, right: w, bottom: h };
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
         FillRect(mem, &rect, brush);
         SetBkMode(mem, TRANSPARENT);
         SetTextColor(mem, 0x00FF_FFFF);
@@ -287,12 +360,29 @@ fn synth_lines(lines: &[(&str, i32, i32, i32)], w: i32, h: i32) -> Result<Frame,
         let face = crate::sys::wide("Segoe UI");
         for (text, size, x, y) in lines {
             let font = CreateFontW(
-                -*size, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY,
-                0, face.as_ptr(),
+                -*size,
+                0,
+                0,
+                0,
+                FW_SEMIBOLD,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                0,
+                0,
+                ANTIALIASED_QUALITY,
+                0,
+                face.as_ptr(),
             );
             let old_font = SelectObject(mem, font as HGDIOBJ);
             let line = crate::sys::wide(text);
-            let mut box_ = RECT { left: *x, top: *y, right: w, bottom: h };
+            let mut box_ = RECT {
+                left: *x,
+                top: *y,
+                right: w,
+                bottom: h,
+            };
             // No DT_VCENTER: in a single-line box that leaves the text at the
             // rect's top, which is the line's y.
             DrawTextW(mem, line.as_ptr(), -1, &mut box_, DT_LEFT | DT_SINGLELINE);
@@ -310,7 +400,12 @@ fn synth_lines(lines: &[(&str, i32, i32, i32)], w: i32, h: i32) -> Result<Frame,
         DeleteDC(mem);
         ReleaseDC(null_mut(), screen);
 
-        Ok(Frame { w: w as usize, h: h as usize, stride, bgra })
+        Ok(Frame {
+            w: w as usize,
+            h: h as usize,
+            stride,
+            bgra,
+        })
     }
 }
 

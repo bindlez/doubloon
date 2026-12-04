@@ -6,39 +6,140 @@
 <meta name="color-scheme" content="dark">
 <title>Doubloon — Treasure Hunters</title>
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="plan.css">
+<link rel="stylesheet" href="share.css">
 </head>
 <body>
 <div id="boot" class="boot">Opening the ledger…</div>
 
-<header id="top" hidden>
-  <div class="brand"><span class="coin">◈</span><span>Doubloon</span></div>
-  <div class="season" id="season"></div>
-  <div class="status" id="status">idle</div>
-</header>
+<div id="app" class="app" hidden>
+  <aside class="sidebar">
+    <a class="side-brand" href="#overview" aria-label="Doubloon overview">
+      <span class="coin">◈</span>
+      <span><b>Doubloon</b><small>treasure intelligence</small></span>
+    </a>
 
-<nav id="tabs" hidden role="tablist" aria-label="Dashboard sections">
-  <button data-tab="collection" class="active" role="tab" aria-selected="true">Collection</button>
-  <button data-tab="passes" role="tab" aria-selected="false">Passes</button>
-  <button data-tab="scan" role="tab" aria-selected="false">Scan</button>
-  <button data-tab="odds" role="tab" aria-selected="false">Odds</button>
-  <button data-tab="session" role="tab" aria-selected="false">Session</button>
-  <button data-tab="insights" role="tab" aria-selected="false">Insights</button>
-  <button data-tab="setup" role="tab" aria-selected="false">Setup</button>
-</nav>
+    <div class="season-card">
+      <div class="season-kicker">Current season</div>
+      <div class="season" id="season"></div>
+    </div>
 
-<main id="main">
-  <section id="collection" class="tab active" role="tabpanel"></section>
-  <section id="passes" class="tab" role="tabpanel"></section>
-  <section id="scan" class="tab" role="tabpanel"></section>
-  <section id="odds" class="tab" role="tabpanel"></section>
-  <section id="session" class="tab" role="tabpanel"></section>
-  <section id="insights" class="tab" role="tabpanel"></section>
-  <section id="setup" class="tab" role="tabpanel"></section>
-</main>
+    <nav id="tabs" role="tablist" aria-label="Dashboard sections">
+      <div class="nav-label" role="presentation">Play</div>
+      <button data-tab="overview" class="active" role="tab" aria-selected="true"><span class="nav-ico">◈</span>Overview</button>
+      <button data-tab="plan" role="tab" aria-selected="false"><span class="nav-ico">➤</span>Next move</button>
+      <button data-tab="collection" role="tab" aria-selected="false"><span class="nav-ico">✦</span>Collection</button>
+      <button data-tab="passes" role="tab" aria-selected="false"><span class="nav-ico">▤</span>Passes</button>
+      <button data-tab="quests" role="tab" aria-selected="false"><span class="nav-ico">◇</span>Quests</button>
+      <button data-tab="history" role="tab" aria-selected="false"><span class="nav-ico">↺</span>History</button>
+      <button data-tab="session" role="tab" aria-selected="false"><span class="nav-ico">◉</span>Session</button>
+
+      <div class="nav-label" role="presentation">Analyse</div>
+      <button data-tab="insights" role="tab" aria-selected="false"><span class="nav-ico">▥</span>Insights</button>
+      <button data-tab="odds" role="tab" aria-selected="false"><span class="nav-ico">∞</span>Odds lab</button>
+      <button data-tab="replay" role="tab" aria-selected="false"><span class="nav-ico">⤓</span>Replay studio</button>
+
+      <div class="nav-label" role="presentation">Tools</div>
+      <button data-tab="locker" role="tab" aria-selected="false"><span class="nav-ico">▦</span>Locker</button>
+      <button data-tab="scan" role="tab" aria-selected="false"><span class="nav-ico">⌖</span>Scan</button>
+      <button data-tab="setup" role="tab" aria-selected="false"><span class="nav-ico">⚙</span>Setup</button>
+    </nav>
+
+    <div class="side-foot">
+      <div class="side-stat"><span>Lifetime</span><b id="side-total">—</b></div>
+      <div class="side-stat"><span>Last chest</span><b id="side-last">—</b></div>
+      <div class="side-note">Runs locally. No account, no cloud.</div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header id="top">
+      <div class="page-id">
+        <div class="eyebrow" id="page-eyebrow">Mission control</div>
+        <h1 id="page-title">Overview</h1>
+      </div>
+      <div class="top-actions">
+        <button class="icon-btn share-btn" id="share-btn" type="button" title="Share season card" aria-label="Share season card" aria-expanded="false" aria-controls="share-modal">
+          <span aria-hidden="true">↗</span><span class="share-label">Share</span>
+        </button>
+        <button class="icon-btn" id="command-btn" type="button" title="Command palette (Ctrl K)" aria-label="Open command palette">
+          <span>⌘</span><kbd>K</kbd>
+        </button>
+        <button class="icon-btn" id="appearance-btn" type="button" title="Appearance" aria-label="Appearance">◐</button>
+        <div class="status" id="status">idle</div>
+      </div>
+      <div class="appearance" id="appearance" hidden>
+        <div class="pop-title">Appearance</div>
+        <div class="swatches" role="group" aria-label="Accent colour">
+          <button data-accent="gold" class="swatch gold" title="Gold" aria-label="Gold"></button>
+          <button data-accent="emerald" class="swatch emerald" title="Emerald" aria-label="Emerald"></button>
+          <button data-accent="cyan" class="swatch cyan" title="Cyan" aria-label="Cyan"></button>
+          <button data-accent="violet" class="swatch violet" title="Violet" aria-label="Violet"></button>
+        </div>
+        <label class="pop-check"><input type="checkbox" id="compact-toggle"> Compact density</label>
+        <label class="pop-check"><input type="checkbox" id="motion-toggle"> Reduce motion</label>
+      </div>
+    </header>
+
+    <main id="main">
+      <section id="overview" class="tab active" role="tabpanel"></section>
+      <section id="plan" class="tab" role="tabpanel"></section>
+      <section id="collection" class="tab" role="tabpanel"></section>
+      <section id="passes" class="tab" role="tabpanel"></section>
+      <section id="quests" class="tab" role="tabpanel"></section>
+      <section id="history" class="tab" role="tabpanel"></section>
+      <section id="session" class="tab" role="tabpanel"></section>
+      <section id="insights" class="tab" role="tabpanel"></section>
+      <section id="replay" class="tab" role="tabpanel"></section>
+      <section id="odds" class="tab" role="tabpanel"></section>
+      <section id="locker" class="tab" role="tabpanel"></section>
+      <section id="scan" class="tab" role="tabpanel"></section>
+      <section id="setup" class="tab" role="tabpanel"></section>
+    </main>
+  </div>
+</div>
+
+<div class="cmdk" id="cmdk" hidden>
+  <div class="cmdk-panel" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="cmdk-search">
+      <span>›</span>
+      <input id="cmdk-input" type="text" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list" aria-activedescendant="" placeholder="Jump to a tab, add a chest, calibrate…">
+      <kbd>esc</kbd>
+    </div>
+    <div class="cmdk-list" id="cmdk-list" role="listbox"></div>
+    <div class="cmdk-foot"><span>↑↓ navigate</span><span>↵ run</span><span>ctrl k toggle</span></div>
+  </div>
+</div>
+
+<div class="share-modal" id="share-modal" hidden>
+  <div class="share-dialog" role="dialog" aria-modal="true" aria-labelledby="share-title">
+    <div class="share-head">
+      <div>
+        <span class="kicker">Local season card</span>
+        <h2 id="share-title">Share the hunt</h2>
+      </div>
+      <button class="share-close" type="button" data-share-close aria-label="Close share card">×</button>
+    </div>
+    <div class="share-frame">
+      <canvas id="share-canvas" width="1200" height="630" role="img" aria-label="Doubloon season card preview"></canvas>
+    </div>
+    <p class="share-fallback" id="share-fallback"></p>
+    <div class="share-actions">
+      <span class="note">Rendered locally from your ledger. Nothing is uploaded.</span>
+      <button class="action" id="share-download" type="button">Download PNG</button>
+    </div>
+  </div>
+</div>
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script src="features.js"></script>
+<script src="plan.js"></script>
 <script src="app.js"></script>
+<script src="share.js"></script>
 <script src="scan.js"></script>
 <script src="session.js"></script>
+<script src="locker.js"></script>
+<script src="quests.js"></script>
 </body>
 </html>

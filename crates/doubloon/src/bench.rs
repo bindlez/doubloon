@@ -215,10 +215,7 @@ fn measure(cfg: &config::Config) -> Result<(), String> {
          \x20       {} read(s) against whatever is on screen now, which may be blank.",
         ocr_ms.len()
     );
-    println!(
-        "  clock: {} UTC",
-        time::format_short(time::now_unix())
-    );
+    println!("  clock: {} UTC", time::format_short(time::now_unix()));
     Ok(())
 }
 

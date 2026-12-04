@@ -95,7 +95,14 @@ impl Capturer {
             }
             let bmi = BITMAPINFO::bgra_top_down(w, h);
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let dib = CreateDIBSection(self.mem, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            let dib = CreateDIBSection(
+                self.mem,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
             if dib.is_null() || bits.is_null() {
                 return Err("CreateDIBSection failed".into());
             }
@@ -116,7 +123,9 @@ impl Capturer {
         self.ensure_size(w, h)?;
         unsafe {
             if BitBlt(self.mem, 0, 0, w, h, self.screen, x, y, SRCCOPY) == 0 {
-                return Err("BitBlt failed (is the region on a locked or protected surface?)".into());
+                return Err(
+                    "BitBlt failed (is the region on a locked or protected surface?)".into(),
+                );
             }
             let len = (w as usize) * (h as usize) * 4;
             let slice = std::slice::from_raw_parts(self.bits, len);
@@ -301,11 +310,7 @@ extern "system" fn enum_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
     };
 
     if matches {
-        search.found = Some(GameWindow {
-            hwnd,
-            exe,
-            title,
-        });
+        search.found = Some(GameWindow { hwnd, exe, title });
         return 0; // stop enumerating
     }
     TRUE
@@ -325,12 +330,7 @@ fn process_exe(pid: u32) -> Option<String> {
             return None;
         }
         let path = sys::from_wide(&buf[..size as usize]);
-        Some(
-            path.rsplit(['\\', '/'])
-                .next()
-                .unwrap_or(&path)
-                .to_string(),
-        )
+        Some(path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string())
     }
 }
 

@@ -6,10 +6,29 @@
 const TOKEN = location.pathname.split('/')[2] || '';
 const api = (p) => `/s/${TOKEN}${p}`;
 
-const TABS = ['collection', 'passes', 'scan', 'odds', 'session', 'insights', 'setup'];
+const TABS = [
+  'overview', 'plan', 'collection', 'passes', 'quests', 'history', 'session',
+  'insights', 'odds', 'replay', 'locker', 'scan', 'setup',
+];
+const TAB_META = {
+  overview: ['Mission control', 'Overview'],
+  plan: ['The plan', 'Captain’s Table'],
+  collection: ['The set', 'Collection'],
+  passes: ['Season tracks', 'Passes'],
+  quests: ['Objectives', 'Quests'],
+  history: ['Every read', 'History'],
+  session: ['Right now', 'Session'],
+  insights: ['Patterns', 'Insights'],
+  replay: ['Correction layer', 'Replay studio'],
+  odds: ['The long tail', 'Odds lab'],
+  locker: ['Your collection', 'Locker'],
+  scan: ['Read the screen', 'Scan'],
+  setup: ['Instrumentation', 'Setup'],
+};
 // Tabs whose controls (or scan result) hold state: the poll must not re-render
-// them. Scan is here because re-rendering reloads its capture image.
-const INTERACTIVE_TABS = new Set(['odds', 'setup', 'passes', 'scan']);
+// them. Scan is here because re-rendering reloads its capture image, Locker and
+// Quests keep a search box and a list fetched on demand.
+const INTERACTIVE_TABS = new Set(['odds', 'setup', 'passes', 'quests', 'scan', 'locker', 'history', 'replay', 'plan']);
 
 let state = null;
 let tab = (() => {
@@ -17,15 +36,32 @@ let tab = (() => {
   // last tab they were on.
   const hash = location.hash.replace('#', '');
   if (TABS.includes(hash)) return hash;
+  // The relaunch has a new front door. Existing installs may have saved the
+  // old Collection tab, so the first visit after this build opens Overview
+  // once; after that, the user's own last tab wins again.
+  try {
+    if (!localStorage.getItem('doubloon.launch.v1')) {
+      localStorage.setItem('doubloon.launch.v1', '1');
+      return 'overview';
+    }
+  } catch (e) { /* private mode */ }
   try {
     const saved = localStorage.getItem('doubloon.tab');
     if (TABS.includes(saved)) return saved;
   } catch (e) { /* private mode */ }
-  return 'collection';
+  return 'overview';
 })();
 let pendingRoi = null;
+let calibTimer = null;
+let calibAppliedAt = 0;
 let setupDirty = false;
 let oddsInputs = null;
+// The revision and minute that the last quiet-tab render was built from. The
+// server derives everything historical from the ledger, so a poll with the same
+// revision inside the same minute cannot have new history to draw.
+let lastRenderKey = '';
+let lastHistoryRev = null;
+let lastPlanRev = null;
 const collapsedTiers = new Set();
 let collapsedReady = false;
 
@@ -100,7 +136,10 @@ async function post(path, body) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body ?? {}),
   });
-  const data = await r.json();
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { /* a size limit or proxy error is plain text */ }
+  if (!r.ok) throw new Error((data && data.error) || text.trim() || `HTTP ${r.status}`);
   if (data && data.ok === false) throw new Error(data.error || 'request failed');
   return data;
 }
@@ -110,11 +149,23 @@ async function post(path, body) {
 function renderHeader() {
   const s = state.season;
   $('#season').innerHTML =
-    `<b>${esc(s.label)}</b> · ends ${esc(s.end_label)} · ` +
-    `<b id="left">${countdown(s.seconds_left)}</b> left`;
+    `<b>${esc(s.label)}</b><span>ends ${esc(s.end_label)}</span>` +
+    `<strong id="left">${countdown(s.seconds_left)}</strong><span>left</span>`;
   const st = $('#status');
   st.className = 'status ' + state.live.status;
   st.innerHTML = `<span class="dot"></span>${esc(state.live.status)}`;
+  const meta = TAB_META[tab] || TAB_META.overview;
+  const eyebrow = $('#page-eyebrow');
+  const title = $('#page-title');
+  if (eyebrow) eyebrow.textContent = meta[0];
+  if (title) title.textContent = meta[1];
+  document.title = `Doubloon — ${meta[1]}`;
+  const total = $('#side-total');
+  const last = $('#side-last');
+  // Battle-royale chests already include BR replay rows; Reload and Blitz are
+  // counted under their own keys. Lifetime is every chest the ledger holds.
+  if (total) total.textContent = fmt((state.totals.chests || 0) + (state.totals.reload || 0) + (state.totals.blitz || 0));
+  if (last) last.textContent = ago(state.session.last_hit);
 }
 
 /* -------------------------------------------------------------- collection */
@@ -277,6 +328,16 @@ function renderPasses() {
   const passes = state.passes || [];
   const left = countdown(state.season.seconds_left);
   const plural = (n, noun) => `${fmt(n)} ${noun}${n === 1 ? '' : 's'}`;
+  const secondsLeft = Math.max(0, state.season.seconds_left || 0);
+  const daysLeft = secondsLeft / 86400;
+  const seasonOpen = secondsLeft > 0;
+  const levelsLeft = passes.reduce((n, p) => n + (p.left || 0), 0);
+  const levelsTotal = passes.reduce((n, p) => n + (p.target || 0), 0);
+  const levelsDone = Math.max(0, levelsTotal - levelsLeft);
+  const overall = levelsTotal ? (levelsDone / levelsTotal) * 100 : 0;
+  // Use the real remaining fraction, not a rounded-up day count: at 2d 15h,
+  // dividing by 3 understates the daily pace the player actually needs.
+  const pace = seasonOpen ? levelsLeft / daysLeft : levelsLeft;
 
   const cards = passes
     .map((p) => {
@@ -319,6 +380,22 @@ function renderPasses() {
       <p class="note pass-season">Season ends in <b>${left}</b>. A pass can close earlier than the season —
       the pass screen in game is the authority.</p>
       <button class="action ghost" data-goto="scan">Read from screen</button>
+    </div>
+    <div class="panel pass-plan">
+      <div>
+        <span class="kicker">Season runway</span>
+        <h2>${seasonOpen ? `${esc(left)} of runway` : 'The season is over'}</h2>
+        <p class="note">Three tracks share one XP pool. ${levelsLeft
+          ? seasonOpen
+            ? `${plural(levelsLeft, 'level')} left across all three — about <b>${fmt(pace, 1)} levels/day</b> if you want every track finished.`
+            : `${plural(levelsLeft, 'level')} left across all three — the season has closed with work still on the table.`
+          : 'Every track is at its target. What is left is surplus.'}</p>
+      </div>
+      <div class="pass-plan-meter">
+        <div class="pass-plan-top"><span>${fmt(levelsDone)} / ${fmt(levelsTotal)} levels</span><b>${fmt(overall, 0)}%</b></div>
+        <div class="goal-track"><i style="width:${Math.min(100, overall).toFixed(1)}%"></i></div>
+        <div class="pass-plan-foot"><span>${seasonOpen ? `${fmt(levelsLeft)} left` : 'season closed'}</span><span>${levelsLeft ? 'every day counts' : 'nothing due'}</span></div>
+      </div>
     </div>
     <div class="pass-grid">${cards}</div>
     <div class="card">
@@ -573,9 +650,12 @@ function renderSetup() {
     <div class="card">
       <h2>1 · Calibrate the pop-up region</h2>
       <p class="note" style="margin-bottom:12px">
-        Open Fortnite, grab a frame, then drag a box around the <b>+600 XP CHEST</b> pop-up.
-        The box is stored as a fraction of the game's client area, so resolution and HUD
-        scale changes do not break it.
+        Open Fortnite, press <b>Calibrate automatically</b>, then open a chest. Doubloon
+        watches the whole game window until a <b>+XP / CHEST</b> pop-up appears, reads its
+        position and saves that region — no need to time the button press. If no pop-up
+        shows up, grab a frame and drag the box yourself: the manual box is the fallback.
+        The region is stored as a fraction of the client area, so resolution and HUD-scale
+        changes do not break it.
       </p>
       <div class="stage" id="stage">
         <div class="placeholder" id="stage-note">No frame yet — press “Grab frame”.</div>
@@ -584,9 +664,12 @@ function renderSetup() {
       </div>
       <div class="row-actions">
         <button class="action" id="grab">Grab frame</button>
+        <button class="action ghost" id="auto-roi">Calibrate automatically</button>
+        <button class="action ghost" id="calib-stop" hidden>Stop watching</button>
         <button class="action ghost" id="save-roi" disabled>Save region</button>
         <button class="action ghost" id="test-read">Test read</button>
       </div>
+      <div class="note" id="calib-state" style="margin-top:10px" hidden></div>
       <div class="kv" style="margin-top:12px">
         <div class="k">region</div>
         <div class="v" id="roi-label">${roiLabel(roi)}</div>
@@ -619,6 +702,10 @@ function renderSetup() {
           </select></label>
         <label class="field"><span>OCR upscale</span>
           <input id="c-scale" type="number" min="1" max="5" value="${cfg.ocr_scale}"></label>
+        <label class="field"><span>live game mode</span>
+          <select id="c-mode">
+            ${['br', 'reload', 'blitz'].map((m) => `<option value="${m}" ${cfg.game_mode === m ? 'selected' : ''}>${m === 'br' ? 'battle royale' : m}</option>`).join('')}
+          </select></label>
         <label class="field" style="grid-column:span 2"><span>window name (blank = auto-detect Fortnite)</span>
           <input id="c-window" type="text" value="${esc(cfg.window || '')}" placeholder="Fortnite"></label>
         <label class="field"><span>server port</span>
@@ -631,7 +718,21 @@ function renderSetup() {
     </div>
 
     <div class="card">
-      <h2>3 · Files</h2>
+      <h2>3 · Pace goals</h2>
+      <p class="note" style="margin-bottom:12px">These are the two targets the Overview measures against. They are
+      pace cues, not a rule: a session can end whenever you want. The weekly number is a rolling seven days,
+      the same window the Insights tab uses.</p>
+      <div class="grid g2">
+        <label class="field"><span>chests per day</span>
+          <input id="c-daily-goal" type="number" min="1" max="500" value="${cfg.daily_goal || 10}"></label>
+        <label class="field"><span>chests per week</span>
+          <input id="c-weekly-goal" type="number" min="1" max="5000" value="${cfg.weekly_goal || 50}"></label>
+      </div>
+      <p class="hint">Defaults: 10 a day, 50 a week. Progress and streaks live on Overview.</p>
+    </div>
+
+    <div class="card">
+      <h2>4 · Files</h2>
       <div class="kv">
         <div class="k">ledger</div><div class="v">${esc(state.app.ledger)}</div>
         <div class="k">config</div><div class="v">${esc(state.app.config)}</div>
@@ -642,7 +743,7 @@ function renderSetup() {
     </div>
 
     <div class="card">
-      <h2>4 · Your data</h2>
+      <h2>5 · Your data</h2>
       <p class="note" style="margin-bottom:12px">
         The ledger is the only copy of your history. Export it before moving machines or
         editing anything by hand; JSONL is the file the app itself reads, CSV is for a
@@ -659,6 +760,86 @@ function renderSetup() {
 
 const roiLabel = (r) =>
   `${(r.x * 100).toFixed(1)}%, ${(r.y * 100).toFixed(1)}% · ${(r.w * 100).toFixed(1)}% × ${(r.h * 100).toFixed(1)}%`;
+
+function paintCalib(s) {
+  const el = document.getElementById('calib-state');
+  const stop = document.getElementById('calib-stop');
+  if (!el) return;
+  if (!s) {
+    el.hidden = true;
+    if (stop) stop.hidden = true;
+    return;
+  }
+  if (s.found) {
+    el.hidden = false;
+    el.textContent = `Found “${s.found.text}” · ${s.found.confidence}% confident · region saved.`;
+    el.style.color = 'var(--green)';
+  } else if (s.watching) {
+    el.hidden = false;
+    el.textContent = `Watching the game window… attempt ${fmt(s.attempts)} · ${s.seconds_left} s left. Open a chest now.`;
+    el.style.color = 'var(--muted)';
+  } else if (s.error) {
+    el.hidden = false;
+    el.textContent = s.error;
+    el.style.color = 'var(--red)';
+  } else {
+    el.hidden = true;
+  }
+  if (stop) stop.hidden = !s.watching;
+}
+
+async function applyCalibration(found) {
+  try {
+    const res = await fetch(api('/api/state'), { cache: 'no-store' });
+    if (res.ok) state = await res.json();
+  } catch (err) {
+    /* the region is saved server-side; the panel catches up on the next poll */
+  }
+  paintCalib({ watching: false, found });
+  toast(`Chest region found around “${found.text}” (${found.confidence}% confident) — saved.`);
+  renderHeader();
+  renderActive(true);
+  setTimeout(() => document.getElementById('grab')?.click(), 80);
+}
+
+function startCalibPolling() {
+  if (calibTimer) return;
+  calibTimer = setInterval(async () => {
+    try {
+      const res = await fetch(api('/api/calibrate'), { cache: 'no-store' });
+      if (!res.ok) return;
+      const s = await res.json();
+      paintCalib(s);
+      if (s.found && calibAppliedAt !== s.started_at) {
+        calibAppliedAt = s.started_at;
+        clearInterval(calibTimer);
+        calibTimer = null;
+        await applyCalibration(s.found);
+      } else if (!s.watching) {
+        clearInterval(calibTimer);
+        calibTimer = null;
+      }
+    } catch (err) {
+      /* keep polling; a dropped request is not a failed calibration */
+    }
+  }, 1500);
+}
+
+async function refreshCalib() {
+  try {
+    const res = await fetch(api('/api/calibrate'), { cache: 'no-store' });
+    if (!res.ok) return;
+    const s = await res.json();
+    paintCalib(s);
+    if (s.watching) startCalibPolling();
+    if (s.found && calibAppliedAt !== s.started_at) {
+      calibAppliedAt = s.started_at;
+      await applyCalibration(s.found);
+    }
+  } catch (err) {
+    /* the status line simply stays hidden */
+  }
+}
 
 function bindSetup() {
   const img = $('#frame');
@@ -744,6 +925,41 @@ function bindSetup() {
     }
   };
 
+  // Reading the whole window is the difference between setup and a drag. It
+  // uses the same print-window grab as the frame, so the browser being in front
+  // is irrelevant; the manual box below stays the fallback.
+  $('#auto-roi').onclick = async () => {
+    const button = $('#auto-roi');
+    button.disabled = true;
+    try {
+      const s = await post('/api/calibrate', {});
+      paintCalib(s);
+      if (s.watching) {
+        calibAppliedAt = 0;
+        startCalibPolling();
+        toast('Watching for a chest pop-up — open a chest now.');
+      }
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  $('#calib-stop').onclick = async () => {
+    try {
+      const s = await post('/api/calibrate/stop', {});
+      paintCalib(s);
+      if (calibTimer) {
+        clearInterval(calibTimer);
+        calibTimer = null;
+      }
+      toast('Stopped watching. Nothing was saved.');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+
   $('#save-roi').onclick = async () => {
     if (!pendingRoi) return;
     try {
@@ -788,7 +1004,7 @@ function bindSetup() {
     } catch (e) { toast(e.message, true); }
   };
 
-  for (const id of ['c-fps', 'c-settle', 'c-cooldown', 'c-overlay', 'c-corner', 'c-scale', 'c-window']) {
+  for (const id of ['c-fps', 'c-settle', 'c-cooldown', 'c-overlay', 'c-corner', 'c-scale', 'c-window', 'c-daily-goal', 'c-weekly-goal']) {
     const el = document.getElementById(id);
     if (el) el.addEventListener('input', () => { setupDirty = true; });
   }
@@ -800,7 +1016,7 @@ function bindSetup() {
       `Doubloon ${state.app.version}`,
       `season: ${state.season.label} (${state.season.schedule_source})`,
       `ledger: ${state.app.ledger}`,
-      `capture: ${state.config.fps} Hz, ROI ${roiLabel(state.config.roi)}, scale ${state.config.ocr_scale}`,
+      `capture: ${state.config.fps} Hz, ROI ${roiLabel(state.config.roi)}, scale ${state.config.ocr_scale}, mode ${state.config.game_mode}`,
       `overlay: ${state.config.overlay ? 'on' : 'off'} (${state.config.corner})`,
       `live: ${l.status} · window ${l.window || 'not found'} · ${fmt(l.captures)} captures · ${fmt(l.ocr_runs)} reads · last ${l.ocr_ms} ms`,
       `chests: ${fmt(state.totals.chests)} · passes: ${(state.passes || []).map((p) => `${p.id} ${p.level}/${p.target}`).join(', ')}`,
@@ -817,6 +1033,8 @@ function bindSetup() {
       toast('Clipboard blocked; the text is on screen so you can select it.', true);
     }
   };
+
+  refreshCalib();
 }
 
 function collectConfig() {
@@ -827,6 +1045,9 @@ function collectConfig() {
   cfg.overlay = $('#c-overlay').value === '1';
   cfg.corner = $('#c-corner').value;
   cfg.ocr_scale = Number($('#c-scale').value) || cfg.ocr_scale;
+  cfg.daily_goal = Number($('#c-daily-goal')?.value) || cfg.daily_goal;
+  cfg.weekly_goal = Number($('#c-weekly-goal')?.value) || cfg.weekly_goal;
+  if ($('#c-mode')) cfg.game_mode = $('#c-mode').value;
   const w = $('#c-window').value.trim();
   cfg.window = w ? w : null;
   if (pendingRoi) cfg.roi = pendingRoi;
@@ -978,7 +1199,7 @@ function renderInsights() {
   const curve = ins.curve || [];
 
   if (!total) {
-    return `
+    return `${weekReviewHtml()}
       <div class="card">
         <h2>Nothing to chart yet</h2>
         <p class="note">Open a chest in game and the graphs fill themselves in. Everything here is
@@ -988,6 +1209,7 @@ function renderInsights() {
   }
 
   return `
+    ${weekReviewHtml()}
     <div class="stats" style="margin-bottom:12px">
       <div class="stat"><div class="k">today</div>
         <div class="v">${fmt(ins.today || 0)}</div><div class="n">chests since midnight</div></div>
@@ -998,6 +1220,11 @@ function renderInsights() {
         <div class="n">best ever ${fmt(ins.longest_streak || 0)}</div></div>
       <div class="stat"><div class="k">best run</div>
         <div class="v">${fmt(ins.best_streak || 0)}</div><div class="n">chests in a row</div></div>
+      ${t.reload || t.blitz
+        ? `<div class="stat"><div class="k">reload · blitz</div>
+            <div class="v">${fmt(t.reload || 0)} · ${fmt(t.blitz || 0)}</div>
+            <div class="n">counted apart from the goal</div></div>`
+        : ''}
     </div>
 
     <div class="charts">
@@ -1033,6 +1260,22 @@ function renderInsights() {
     </div>
 
     <div class="card">
+      <h2>When you play</h2>
+      ${bars(
+        ins.hours || [],
+        (ins.hours || []).map((_, i) => (i % 3 === 0 ? String(i).padStart(2, '0') : '')),
+        'Chests by hour of day, all history',
+      )}
+      <p class="note">Every chest in the ledger, bucketed by local hour — a habit, not a rate.${
+        ins.best_day
+          ? ` Best day: ${new Date(ins.best_day.at * 1000).toLocaleDateString()} with ${fmt(
+              ins.best_day.chests,
+            )} chests.`
+          : ''
+      }</p>
+    </div>
+
+    <div class="card">
       <h2>This session</h2>
       ${curve[curve.length - 1] ? sessionCurve(curve) : '<p class="note">No chests in this session yet. The curve draws itself as soon as one lands.</p>'}
       ${state.session.chests
@@ -1065,6 +1308,9 @@ function readCelebrated() {
     return {
       milestones: Number(parsed.milestones) || 0,
       tiers: Array.isArray(parsed.tiers) ? parsed.tiers : [],
+      // Older baselines predate pass celebrations. null means "baseline them
+      // silently on this load" instead of celebrating old completions.
+      passes: Array.isArray(parsed.passes) ? parsed.passes : null,
     };
   } catch (e) {
     return null;
@@ -1097,56 +1343,87 @@ function confetti() {
   setTimeout(() => layer.remove(), 2400);
 }
 
+const sameList = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
 function checkCelebrations() {
   const tiers = state.set?.tiers || [];
   const unlocked = state.insights?.milestones || [];
   const closed = tiers.filter((x) => x.closed).map((x) => x.key);
+  // A pass celebrates when its level reaches the track length. The token has no
+  // pass and is deliberately never part of this: it is a one-off prize, not a
+  // track with a last reward, and celebrating a lottery hit would imply progress.
+  const complete = (state.passes || []).filter((p) => p.target > 0 && p.level >= p.target);
+  const done = complete.map((p) => p.id);
+  const baseline = { milestones: unlocked.length, tiers: closed, passes: done };
   const prev = readCelebrated();
+  // The first load only records what is already true. A baseline from before
+  // pass celebrations has no `passes` list; it is treated the same way, so an
+  // upgrade does not announce every pass that was already finished.
   if (!prev) {
-    writeCelebrated({ milestones: unlocked.length, tiers: closed });
+    writeCelebrated(baseline);
     return;
   }
   const fresh = unlocked.slice(prev.milestones);
   const opened = closed.filter((k) => !prev.tiers.includes(k));
+  const finished = prev.passes === null ? [] : complete.filter((p) => !prev.passes.includes(p.id));
   const names = opened.map((k) => (tiers.find((t) => t.key === k) || {}).label || k);
-  // Both can land in the same poll; one toast names both rather than one being
-  // written to the baseline as celebrated without ever being said.
-  if (fresh.length && opened.length) {
-    toast(`${fmt(fresh[fresh.length - 1])} chests · ${names.join(' + ')} complete.`);
-    confetti();
-  } else if (fresh.length) {
-    toast(`${fmt(fresh[fresh.length - 1])} chests. Milestone unlocked.`);
-    confetti();
-  } else if (opened.length) {
-    toast(`${names.join(' + ')} complete.`);
+  const completedNames = [...names, ...finished.map((p) => p.label || p.id)];
+  // A chest milestone, a collection tier and a pass can all land in the same
+  // poll; one toast names all of them rather than one being written to the
+  // baseline as celebrated without ever being said.
+  const latest = fresh.length ? fmt(fresh[fresh.length - 1]) : '';
+  const message = fresh.length
+    ? completedNames.length
+      ? `${latest} chests · ${completedNames.join(' + ')} complete.`
+      : `${latest} chests. Milestone unlocked.`
+    : completedNames.length
+      ? `${completedNames.join(' + ')} complete.`
+      : '';
+  if (message) {
+    toast(message);
     confetti();
   }
+  // A pass reset, a longer track or a new season moves the baseline without a
+  // celebration. Comparing the stored lists with the truth catches each one, and
+  // a legacy baseline gains its `passes` list here without ever firing.
   if (
-    fresh.length ||
-    opened.length ||
-    unlocked.length !== prev.milestones ||
-    closed.length !== prev.tiers.length
+    prev.milestones !== baseline.milestones ||
+    !sameList(prev.tiers, closed) ||
+    prev.passes === null ||
+    !sameList(prev.passes || [], done)
   ) {
-    writeCelebrated({ milestones: unlocked.length, tiers: closed });
+    writeCelebrated(baseline);
   }
 }
 
 const renderers = {
+  overview: () => DoubloonOverview.render(),
+  plan: () => DoubloonPlan.render(),
   collection: renderCollection,
   passes: renderPasses,
-  // Scan lives in scan.js, loaded after this file; resolve it at render time.
+  // Scan and Locker live in their own scripts, loaded after this file.
   scan: () => DoubloonScan.render(),
+  locker: () => DoubloonLocker.render(),
+  quests: () => DoubloonQuests.render(),
   insights: renderInsights,
+  history: () => DoubloonHistory.render(),
+  replay: () => DoubloonReplay.render(),
   odds: renderOdds,
   // Session lives in session.js, loaded after this file.
   session: () => DoubloonSession.render(),
   setup: renderSetup,
 };
 const binders = {
+  overview: () => DoubloonOverview.bind(),
+  plan: () => DoubloonPlan.bind(),
   collection: bindCollection,
   passes: bindPasses,
   scan: () => DoubloonScan.bind(),
+  locker: () => DoubloonLocker.bind(),
+  quests: () => DoubloonQuests.bind(),
   insights: () => {},
+  history: () => DoubloonHistory.bind(),
+  replay: () => DoubloonReplay.bind(),
   odds: bindOdds,
   session: () => DoubloonSession.bind(),
   setup: bindSetup,
@@ -1171,12 +1448,17 @@ function switchTab(next) {
   tab = next;
   try { localStorage.setItem('doubloon.tab', next); } catch (e) { /* private mode */ }
   if (location.hash !== '#' + next) history.replaceState(null, '', '#' + next);
+  if (next === 'history') lastHistoryRev = state?.rev ?? null;
+  if (next === 'plan') lastPlanRev = state?.rev ?? null;
   $$('nav button').forEach((b) => {
     const on = b.dataset.tab === next;
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
   $$('.tab').forEach((s) => s.classList.toggle('active', s.id === next));
+  // Tabs can be much taller than the viewport. Keeping the old scroll offset
+  // made a fresh tab open halfway down its own headline.
+  window.scrollTo(0, 0);
   if (!state) return;
   const el = document.getElementById(next);
   // Odds, Setup, Passes and Scan keep their inputs/result; a tab switch is not
@@ -1184,19 +1466,52 @@ function switchTab(next) {
   if (INTERACTIVE_TABS.has(next) && el.dataset.ready === '1' && !setupDirty) {
     el.dataset.ready = '0';
   }
-  renderActive(next === 'collection' || next === 'session' || next === 'insights');
+  // Quests are fetched on demand, so a tab switch must re-read them: Scan can
+  // have found new candidates while this tab was closed. One fetch here (the
+  // bind path does not fetch once it has a list) keeps it out of the poll.
+  if (next === 'quests' && typeof DoubloonQuests !== 'undefined') DoubloonQuests.refresh();
+  renderHeader();
+  renderActive(next === 'overview' || next === 'collection' || next === 'session' || next === 'insights');
 }
 
 async function refresh(first = false) {
   try {
     state = await getState();
     $('#boot').hidden = true;
+    $('#app').hidden = false;
     $('#top').hidden = false;
     $('#tabs').hidden = false;
     renderHeader();
+    // The journal is interactive, so the normal poll skips its redraw. Keep its
+    // data current when the ledger revision changes without touching filters.
+    if (tab === 'history') {
+      if (lastHistoryRev === null) lastHistoryRev = state.rev;
+      else if (state.rev !== lastHistoryRev) {
+        lastHistoryRev = state.rev;
+        if (!first) DoubloonHistory.poll();
+      }
+    }
+    // The table keeps a slider and its DOM; tick the clocks every poll and
+    // redraw only when the ledger (and therefore the plan) changed.
+    if (tab === 'plan' && typeof DoubloonPlan !== 'undefined') {
+      DoubloonPlan.tick();
+      if (lastPlanRev === null) lastPlanRev = state.rev;
+      else if (state.rev !== lastPlanRev) {
+        lastPlanRev = state.rev;
+        if (!first) DoubloonPlan.poll();
+      }
+    }
     if (tab === 'setup' && setupDirty) return;
+    // Collection, Insights and Session contain no controlled inputs, so an
+    // unchanged revision and minute means the DOM is already right. Redrawing
+    // them every two seconds rebuilt the same SVGs and tables for nothing.
+    const quietTab = tab === 'overview' || tab === 'collection' || tab === 'insights' || tab === 'session';
+    const renderKey = `${state.rev}:${Math.floor((state.now || 0) / 60)}`;
+    if (!first && quietTab && renderKey === lastRenderKey) return;
+    lastRenderKey = renderKey;
     renderActive(first);
     checkCelebrations();
+    checkGoals();
     if (first) {
       const left = $('#left');
       if (left) left.title = `${state.season.seconds_left} seconds left in the season`;
@@ -1216,6 +1531,288 @@ async function refresh(first = false) {
   }
 }
 
+/* --------------------------------------------------------------- appearance */
+
+const ACCENTS = ['gold', 'emerald', 'cyan', 'violet'];
+const LOOK_KEY = 'doubloon.look.v1';
+
+function loadAppearance() {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(LOOK_KEY) || '{}') || {}; } catch (e) { /* private mode */ }
+  const accent = ACCENTS.includes(saved.accent) ? saved.accent : 'gold';
+  document.body.dataset.accent = accent;
+  document.body.classList.toggle('compact', !!saved.compact);
+  document.body.classList.toggle('reduce-motion', !!saved.motion);
+  const compact = $('#compact-toggle');
+  const motion = $('#motion-toggle');
+  if (compact) compact.checked = !!saved.compact;
+  if (motion) motion.checked = !!saved.motion;
+  $$('#appearance [data-accent]').forEach((swatch) => {
+    swatch.setAttribute('aria-pressed', swatch.dataset.accent === accent ? 'true' : 'false');
+  });
+}
+
+function saveLook(patch) {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(LOOK_KEY) || '{}') || {}; } catch (e) { /* private mode */ }
+  saved = { ...saved, ...patch };
+  try { localStorage.setItem(LOOK_KEY, JSON.stringify(saved)); } catch (e) { /* private mode */ }
+  loadAppearance();
+}
+
+function setAccent(accent) {
+  if (!ACCENTS.includes(accent)) return;
+  saveLook({ accent });
+  toast(`Accent set to ${accent}.`);
+}
+
+/* -------------------------------------------------------------------- goals */
+
+const GOAL_KEY = 'doubloon.goals.v1';
+
+function localDayKey(t = Date.now()) {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function localWeekKey(t = Date.now()) {
+  const d = new Date(t);
+  const day = (d.getDay() + 6) % 7; // Monday starts the week
+  d.setDate(d.getDate() - day);
+  return localDayKey(d.getTime());
+}
+
+function checkGoals() {
+  if (!state || !state.insights) return;
+  const cfg = state.config || {};
+  const dailyGoal = Math.max(1, Number(cfg.daily_goal) || 10);
+  const weeklyGoal = Math.max(1, Number(cfg.weekly_goal) || 50);
+  const today = Number(state.insights.today) || 0;
+  const week = Number(state.insights.week) || 0;
+  const dayKey = localDayKey();
+  const weekKey = localWeekKey();
+  let prev = null;
+  try { prev = JSON.parse(localStorage.getItem(GOAL_KEY) || 'null'); } catch (e) { /* private mode */ }
+  if (!prev) {
+    try { localStorage.setItem(GOAL_KEY, JSON.stringify({ day: dayKey, week: weekKey })); } catch (e) { /* private mode */ }
+    return;
+  }
+  if (today >= dailyGoal && prev.day !== dayKey) {
+    toast(`${fmt(today)} chests today — daily goal cleared.`);
+    confetti();
+    prev.day = dayKey;
+  }
+  if (week >= weeklyGoal && prev.week !== weekKey) {
+    toast(`${fmt(week)} chests this week — weekly goal cleared.`);
+    confetti();
+    prev.week = weekKey;
+  }
+  try { localStorage.setItem(GOAL_KEY, JSON.stringify(prev)); } catch (e) { /* private mode */ }
+}
+
+/* ---------------------------------------------------------------- quick ops */
+
+async function addChest(kind = 'normal') {
+  try {
+    state = await post('/api/chest', { count: 1, kind });
+    renderHeader();
+    // Do not wipe a transcript, a scan result or a half-edited setup when the
+    // command palette adds a chest from those tabs. Their next visit redraws.
+    if (!INTERACTIVE_TABS.has(tab) || tab === 'history' || tab === 'plan') renderActive(true);
+    toast(`+1 ${kind === 'sprite' ? 'sprite chest' : 'chest'} added.`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function toggleOverlay() {
+  try {
+    const enabled = !state.config.overlay;
+    state = await post('/api/overlay', { enabled });
+    renderHeader();
+    if (!INTERACTIVE_TABS.has(tab) || tab === 'history') renderActive(true);
+    toast(`Overlay ${enabled ? 'on' : 'off'}.`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function startCalibration() {
+  switchTab('setup');
+  const el = $('#setup');
+  if (el) el.dataset.ready = '0';
+  renderActive(true);
+  try {
+    await post('/api/calibrate', {});
+    toast('Watching the game window — open a chest now.');
+    if (typeof refreshCalib === 'function') refreshCalib();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/* ------------------------------------------------------------- command deck */
+
+let paletteIndex = 0;
+let paletteItems = [];
+
+function paletteCommands() {
+  const cmds = TABS.map((id) => ({
+    label: `Go to ${TAB_META[id][1]}`,
+    hint: TAB_META[id][0],
+    group: 'Navigate',
+    run: () => switchTab(id),
+  }));
+  cmds.push(
+    { label: 'Add one chest', hint: 'Manual correction', group: 'Act', run: () => addChest('normal') },
+    { label: 'Add one sprite chest', hint: 'Manual correction', group: 'Act', run: () => addChest('sprite') },
+    { label: 'Start automatic calibration', hint: 'Setup', group: 'Act', run: startCalibration },
+    { label: 'Stop calibration', hint: 'Setup', group: 'Act', run: async () => {
+      try { const s = await post('/api/calibrate/stop', {}); paintCalib?.(); toast('Calibration stopped.'); } catch (e) { toast(e.message, true); }
+    } },
+    { label: 'Toggle overlay', hint: 'On / off', group: 'Act', run: toggleOverlay },
+    { label: 'Import a replay', hint: 'Correct a finished match', group: 'Act', run: () => { switchTab('replay'); requestAnimationFrame(() => $('#r-text')?.focus()); } },
+    { label: 'Export ledger (JSONL)', hint: 'Download', group: 'Data', run: () => { window.location.href = api('/api/export?format=jsonl'); } },
+    { label: 'Export chests (CSV)', hint: 'Download', group: 'Data', run: () => { window.location.href = api('/api/export?format=csv'); } },
+    { label: 'Appearance: gold', hint: 'Accent', group: 'Look', run: () => setAccent('gold') },
+    { label: 'Appearance: emerald', hint: 'Accent', group: 'Look', run: () => setAccent('emerald') },
+    { label: 'Appearance: cyan', hint: 'Accent', group: 'Look', run: () => setAccent('cyan') },
+    { label: 'Appearance: violet', hint: 'Accent', group: 'Look', run: () => setAccent('violet') },
+  );
+  return cmds;
+}
+
+function paintPalette(query = '') {
+  const q = query.trim().toLowerCase();
+  paletteItems = paletteCommands().filter((c) =>
+    !q || `${c.label} ${c.hint} ${c.group}`.toLowerCase().includes(q));
+  paletteIndex = Math.min(paletteIndex, Math.max(0, paletteItems.length - 1));
+  const list = $('#cmdk-list');
+  if (!list) return;
+  list.innerHTML = paletteItems.length
+    ? paletteItems.map((c, i) => `<button id="cmdk-opt-${i}" class="cmdk-item ${i === paletteIndex ? 'on' : ''}" data-cmd="${i}" role="option" aria-selected="${i === paletteIndex}">
+        <span class="cmdk-ico">${i === paletteIndex ? '▸' : '·'}</span>
+        <span class="cmdk-label">${esc(c.label)}<small>${esc(c.hint)}</small></span>
+        <span class="cmdk-group">${esc(c.group)}</span></button>`).join('')
+    : '<div class="cmdk-empty">No command matches that.</div>';
+  const input = $('#cmdk-input');
+  if (input) input.setAttribute('aria-activedescendant', paletteItems.length ? `cmdk-opt-${paletteIndex}` : '');
+  const selected = list.querySelector('.cmdk-item.on');
+  if (selected) {
+    const item = selected.getBoundingClientRect();
+    const visible = list.getBoundingClientRect();
+    if (item.top < visible.top) list.scrollTop -= visible.top - item.top;
+    else if (item.bottom > visible.bottom) list.scrollTop += item.bottom - visible.bottom;
+  }
+}
+
+let paletteReturnFocus = null;
+
+function openPalette() {
+  const el = $('#cmdk');
+  if (!el) return;
+  paletteReturnFocus = document.activeElement;
+  el.hidden = false;
+  document.body.classList.add('modal-open');
+  const input = $('#cmdk-input');
+  input.value = '';
+  paletteIndex = 0;
+  paintPalette('');
+  input.focus();
+}
+
+function closePalette() {
+  const el = $('#cmdk');
+  if (el) el.hidden = true;
+  document.body.classList.remove('modal-open');
+  if (paletteReturnFocus && paletteReturnFocus !== document.body && document.contains(paletteReturnFocus)) {
+    paletteReturnFocus.focus();
+  } else {
+    $('#command-btn')?.focus();
+  }
+  paletteReturnFocus = null;
+}
+
+function runPalette(i) {
+  const cmd = paletteItems[i];
+  if (!cmd) return;
+  closePalette();
+  cmd.run();
+}
+
+function bindChrome() {
+  $$('#tabs button[data-tab]').forEach((button) => {
+    const panel = document.getElementById(button.dataset.tab);
+    const id = `tab-${button.dataset.tab}`;
+    button.id = id;
+    button.setAttribute('aria-controls', button.dataset.tab);
+    if (panel) panel.setAttribute('aria-labelledby', id);
+  });
+  $('#command-btn')?.addEventListener('click', openPalette);
+  $('#cmdk')?.addEventListener('click', (e) => {
+    if (e.target.id === 'cmdk') closePalette();
+    const item = e.target.closest('[data-cmd]');
+    if (item) runPalette(Number(item.dataset.cmd));
+  });
+  $('#cmdk-input')?.addEventListener('input', (e) => {
+    paletteIndex = 0;
+    paintPalette(e.target.value);
+  });
+  $('#appearance-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const panel = $('#appearance');
+    if (panel) panel.hidden = !panel.hidden;
+  });
+  $('#appearance')?.addEventListener('click', (e) => {
+    const s = e.target.closest('[data-accent]');
+    if (s) setAccent(s.dataset.accent);
+  });
+  $('#compact-toggle')?.addEventListener('change', (e) => saveLook({ compact: e.target.checked }));
+  $('#motion-toggle')?.addEventListener('change', (e) => saveLook({ motion: e.target.checked }));
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#appearance') && !e.target.closest('#appearance-btn')) {
+      const panel = $('#appearance');
+      if (panel) panel.hidden = true;
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      const el = $('#cmdk');
+      if (el && !el.hidden) closePalette(); else openPalette();
+      return;
+    }
+    const el = $('#cmdk');
+    if (!el || el.hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); closePalette(); }
+    else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      paletteIndex = Math.min(paletteItems.length - 1, paletteIndex + 1);
+      paintPalette($('#cmdk-input')?.value || '');
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      paletteIndex = Math.max(0, paletteIndex - 1);
+      paintPalette($('#cmdk-input')?.value || '');
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      runPalette(paletteIndex);
+    } else if (e.key === 'Tab') {
+      const focusable = [...el.querySelectorAll('button:not([disabled]), input:not([disabled])')]
+        .filter((node) => node.offsetParent !== null);
+      if (!focusable.length) return;
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault(); last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault(); first.focus();
+      }
+    }
+  });
+}
+
+loadAppearance();
+bindChrome();
+
 $$('nav button').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
 
 // Cross-tab links ("Open Setup", "Read from screen") live in rendered HTML, so
@@ -1225,7 +1822,7 @@ document.addEventListener('click', (e) => {
   if (go) switchTab(go.dataset.goto);
 });
 
-// 1–7 switch tabs. Ignored while typing, so a pass level of 4 is still a 4.
+// 1–9 switch tabs. Ignored while typing, so a quest target of 4 is still a 4.
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const t = e.target;

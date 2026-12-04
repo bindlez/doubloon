@@ -173,7 +173,7 @@ p { margin: 0 0 10px; }
 
 label.field { display: block; margin-bottom: 12px; }
 label.field span { display: block; font: 10px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); margin-bottom: 6px; }
-input[type=number], input[type=text], select {
+input[type=number], input[type=text], input[type=search], select {
   width: 100%; background: #0e0b16; color: var(--text); border: 1px solid var(--line);
   border-radius: 9px; padding: 9px 11px; font: 13px var(--mono);
 }
@@ -328,8 +328,141 @@ details.help div { color: var(--dim); font-size: 12px; margin-top: 8px; line-hei
 .welcome h2 { color: var(--gold); }
 .welcome .note b { color: var(--text); }
 @media (max-width: 620px) { .scan-hit .action { margin-left: 0; } }
+/* Locker: an optional register of any cosmetics the player chooses to track.
+   No catalogue is bundled, so the empty state has to explain itself. */
+.locker-tools { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.locker-tools input[type=search] { flex: 1 1 260px; }
+.locker-tools select { flex: 0 1 200px; }
+.locker-import { align-items: center; }
+.locker-import input[type=file] {
+  color: var(--muted); font: 12px var(--mono); max-width: 280px;
+}
+.locker-import input[type=file]::file-selector-button {
+  appearance: none; background: #1c1626; color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 11px; margin-right: 9px; cursor: pointer;
+  font: 600 12px/1 ui-sans-serif, "Segoe UI", sans-serif;
+}
+.locker-import input[type=file]::file-selector-button:hover { border-color: var(--gold-dim); }
+textarea {
+  width: 100%; background: #0e0b16; color: var(--text); border: 1px solid var(--line);
+  border-radius: 9px; padding: 10px 11px; font: 12px/1.55 var(--mono);
+  resize: vertical; min-height: 90px;
+}
+textarea:focus { outline: none; border-color: var(--gold-dim); }
+button.action.small { padding: 7px 10px; font-size: 12px; }
+.table-scroll { overflow-x: auto; }
+.locker-table td:first-child { font-weight: 600; }
+.locker-table input[type=text] {
+  width: 100%; background: #0e0b16; color: var(--text); border: 1px solid transparent;
+  border-radius: 6px; padding: 4px 6px; font: inherit;
+}
+.locker-table input[type=text]:focus { border-color: var(--gold-dim); outline: none; }
+.note a { color: var(--gold); text-decoration: none; }
+.note a:hover { text-decoration: underline; }
+/* Whole-screen reading: the detected pop-up and the region it would save. */
+.scan-box.chest { border-color: var(--gold); box-shadow: 0 0 0 2px rgba(242, 193, 78, 0.25); }
+.scan-box.roi {
+  border: 1px dashed var(--gold); background: rgba(242, 193, 78, 0.06);
+  box-shadow: none;
+}
+.quest-group { margin-top: 14px; }
+.quest-group h3 {
+  margin: 0 0 8px; font: 600 12px/1 var(--mono); letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--muted);
+}
+.quest { padding: 7px 0; border-bottom: 1px solid var(--line); }
+.quest:last-child { border-bottom: 0; }
+.quest-head { display: flex; align-items: baseline; gap: 10px; }
+.quest-head span:first-child { flex: 1; }
+.quest-head b { font: 600 12px var(--mono); color: var(--gold); }
+.quest .bar { margin-top: 7px; height: 5px; }
+@media (max-width: 620px) {
+  .locker-import input[type=file] { max-width: 100%; }
+  .locker-tools select { flex: 1 1 100%; }
+}
 @media (prefers-reduced-motion: reduce) {
   .status.listening .dot { animation: none; }
   .tab.active { animation: none; }
   .bar .fill { transition: none; }
+}
+
+/* quests */
+.quest-tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.quest-tools input[type=search] { flex: 1 1 240px; }
+.quest-meta {
+  display: flex; justify-content: space-between; gap: 10px;
+  color: var(--muted); font: 12px var(--mono); margin-top: 6px;
+}
+.quest-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.quest-input { width: 72px; text-align: center; }
+.quest-target { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; }
+.quest-target input { width: 70px; }
+.quest-add { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+.quest-add .field { flex: 1 1 160px; }
+.quest-add .field:first-child { flex: 2 1 280px; }
+.quest.done { opacity: .72; }
+.quest.done .bar .fill { background: var(--green); }
+.locker-rarities { margin: -2px 0 14px; }
+
+/* Week in review: an additive Insights panel built only from the ledger. */
+.week-review {
+  margin-bottom: 14px;
+  background: linear-gradient(135deg, #1a1424 0%, #12101b 100%);
+  border-color: #34283f;
+}
+.week-review.empty { border-style: dashed; }
+.week-review-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap; margin-bottom: 14px;
+}
+.week-review-head > div { min-width: 0; }
+.week-review-head h2 { margin-bottom: 4px; }
+.week-review-head .note { margin: 0; }
+.week-review-grid {
+  display: grid; gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.week-metric {
+  min-width: 0; padding: 12px 14px; border: 1px solid var(--line-soft);
+  border-radius: 11px; background: rgba(14, 11, 22, .55);
+}
+.week-metric span {
+  display: block; color: var(--dim); font: 10px/1 var(--mono);
+  letter-spacing: .1em; text-transform: uppercase;
+}
+.week-metric b {
+  display: block; margin-top: 7px; font: 650 24px/1 var(--mono);
+  letter-spacing: -.03em; font-variant-numeric: tabular-nums;
+}
+.week-metric small { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
+.week-review-lower {
+  display: grid; grid-template-columns: minmax(150px, .75fr) minmax(0, 1.6fr);
+  gap: 10px; margin-top: 10px;
+}
+.week-highlight, .week-sessions {
+  min-width: 0; padding: 13px 14px; border: 1px solid var(--line-soft);
+  border-radius: 11px; background: rgba(14, 11, 22, .55);
+}
+.week-highlight b { display: block; margin: 7px 0 4px; font: 650 21px/1 var(--mono); }
+.week-highlight small { color: var(--muted); font-size: 12px; }
+.week-subhead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.week-subhead > span:last-child { color: var(--dim); font: 11px var(--mono); }
+.week-session {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 0; border-bottom: 1px solid #191423;
+}
+.week-session:last-child { border-bottom: 0; padding-bottom: 0; }
+.week-session b { display: block; font-size: 13px; }
+.week-session span { display: block; color: var(--dim); font-size: 11px; margin-top: 2px; }
+.week-session em { color: var(--muted); font: 11px var(--mono); font-style: normal; white-space: nowrap; }
+.week-team { margin: 12px 0 0; color: var(--amber); }
+.week-team b { color: var(--text); }
+.week-source { margin: 10px 0 0; }
+@media (max-width: 860px) {
+  .week-review-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .week-review-lower { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .week-review-grid { grid-template-columns: 1fr; }
+  .week-session { align-items: flex-start; }
 }

@@ -230,7 +230,14 @@ impl Overlay {
             }
             let bmi = BITMAPINFO::bgra_top_down(w, h);
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let dib = CreateDIBSection(self.mem, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            let dib = CreateDIBSection(
+                self.mem,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
             if dib.is_null() || bits.is_null() {
                 return;
             }
@@ -413,15 +420,7 @@ impl Overlay {
                 AlphaFormat: AC_SRC_ALPHA,
             };
             let ok = UpdateLayeredWindow(
-                self.hwnd,
-                screen,
-                &pt,
-                &size,
-                self.mem,
-                &src_pt,
-                0,
-                &blend,
-                ULW_ALPHA,
+                self.hwnd, screen, &pt, &size, self.mem, &src_pt, 0, &blend, ULW_ALPHA,
             );
             ReleaseDC(std::ptr::null_mut(), screen);
             if ok == 0 {
@@ -556,7 +555,11 @@ mod tests {
         assert!(w > 0 && h > 0, "panel should paint, got {w}x{h}");
 
         // The reserve must not cap the width: longer text widens the panel.
-        o.set("47", "a subtitle much longer than the reserved one", ACCENT_IDLE);
+        o.set(
+            "47",
+            "a subtitle much longer than the reserved one",
+            ACCENT_IDLE,
+        );
         assert!(o.w > w, "longer sub should widen the panel: {w} -> {}", o.w);
 
         // The pulse label is shorter, so it keeps the normal width instead of

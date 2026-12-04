@@ -1,4 +1,5 @@
 /target
+/dist/
 
 # Ledgers, config backups and atomic temp files stay on the machine that made them.
 *.jsonl

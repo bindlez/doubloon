@@ -149,7 +149,13 @@ fn ratio(line: &str) -> Option<(u32, u32)> {
     None
 }
 
-fn add(out: &mut Vec<Reading>, id: &'static str, level: Option<u32>, target: Option<u32>, line: &str) {
+fn add(
+    out: &mut Vec<Reading>,
+    id: &'static str,
+    level: Option<u32>,
+    target: Option<u32>,
+    line: &str,
+) {
     if let Some(r) = out.iter_mut().find(|r| r.id == id) {
         // The same screen often prints "LEVEL 43" and "43 / 100" on separate
         // lines. Fill the gaps; never replace a number with a different one —

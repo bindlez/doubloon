@@ -10,11 +10,17 @@
 
 pub mod catalog;
 pub mod ledger;
+pub mod locker;
+pub mod menu;
 pub mod model;
 pub mod odds;
 pub mod passes;
+pub mod plan;
+pub mod quests;
+pub mod replay;
 pub mod scan;
 pub mod schedule;
+pub mod screen;
 pub mod stats;
 pub mod time;
 pub mod vision;
@@ -23,5 +29,8 @@ pub use catalog::{Category, Item, Reach, CATALOG};
 pub use ledger::{Ledger, Record};
 pub use model::{ChestEvent, ContainerType, Disposition, Source, TreasureFind};
 pub use passes::{PassDef, PassState, PASSES};
+pub use plan::Plan;
+pub use quests::QuestState;
+pub use replay::{Reconciliation, Summary, Transcript};
 pub use scan::Reading;
 pub use schedule::Schedule;

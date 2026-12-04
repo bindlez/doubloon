@@ -17,8 +17,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::locker::Cosmetic;
 use crate::model::{ChestEvent, Source, TreasureFind};
 use crate::passes::PassState;
+use crate::quests::QuestState;
 use crate::time;
 
 pub const LEDGER_VERSION: u32 = 1;
@@ -50,6 +52,38 @@ pub enum Record {
         level: u32,
         target: u32,
     },
+    /// An optional locker row. The newest record for an id wins, so a re-import
+    /// can correct a rarity without stacking duplicates.
+    Cosmetic {
+        item: Cosmetic,
+    },
+    Uncosmetic {
+        id: String,
+    },
+    /// A quest's progress. Like a pass level, the newest record for an id owns
+    /// the row; an older progress value is history, not a second quest.
+    Quest {
+        quest: QuestState,
+    },
+    Unquest {
+        id: String,
+    },
+    /// Attendance at a guaranteed reward (login, Twitch drop or the finale).
+    /// Like a find, the newest record for an id wins, so the tab can tick one
+    /// off and correct it without a second date.
+    Attend {
+        id: String,
+        at: i64,
+    },
+    Unattend {
+        id: String,
+    },
+    /// The Pirate Shop token was activated at a wall-clock time. Ownership is
+    /// a separate `Find`; this record starts the 14-day shop window.
+    ActivateToken {
+        at: i64,
+    },
+    UnactivateToken,
 }
 
 fn key_of(e: &ChestEvent) -> String {
@@ -64,10 +98,21 @@ pub struct Ledger {
     sealed: HashSet<String>,
     finds: BTreeMap<String, TreasureFind>,
     passes: BTreeMap<String, PassState>,
+    cosmetics: BTreeMap<String, Cosmetic>,
+    quests: BTreeMap<String, QuestState>,
+    /// When a guaranteed reward was marked as attended, by milestone id.
+    attendance: BTreeMap<String, i64>,
+    /// When the Pirate Shop token was activated, if it was. Ownership and
+    /// activation are deliberately separate facts.
+    token_activated_at: Option<i64>,
     /// Lines that failed to parse on load. Non-zero is a loud warning, not a
     /// silent reset to zero.
     pub bad_lines: u64,
     pub records_applied: u64,
+    /// Bumped on every record that changes the resolved state. A reader that
+    /// derives numbers from the whole ledger can cache them against this instead
+    /// of walking 100,000 rows on every dashboard poll.
+    revision: u64,
     /// Rows dropped because the same key was already present.
     pub duplicates: u64,
 }
@@ -89,8 +134,13 @@ impl Ledger {
             sealed: HashSet::new(),
             finds: BTreeMap::new(),
             passes: BTreeMap::new(),
+            cosmetics: BTreeMap::new(),
+            quests: BTreeMap::new(),
+            attendance: BTreeMap::new(),
+            token_activated_at: None,
             bad_lines: 0,
             records_applied: 0,
+            revision: 0,
             duplicates: 0,
         };
 
@@ -156,6 +206,14 @@ impl Ledger {
     /// Apply a record to the in-memory state. Returns whether anything changed,
     /// which is what keeps a duplicate append from writing a redundant line.
     pub fn apply(&mut self, rec: &Record) -> bool {
+        let changed = self.apply_record(rec);
+        if changed {
+            self.revision += 1;
+        }
+        changed
+    }
+
+    fn apply_record(&mut self, rec: &Record) -> bool {
         match rec {
             Record::Meta { .. } => false,
             Record::Chest { event } => {
@@ -198,11 +256,7 @@ impl Ledger {
                 }
             }
             Record::Unfind { item_id } => self.finds.remove(item_id).is_some(),
-            Record::Pass {
-                id,
-                level,
-                target,
-            } => {
+            Record::Pass { id, level, target } => {
                 let next = PassState {
                     level: *level,
                     target: *target,
@@ -214,6 +268,42 @@ impl Ledger {
                     true
                 }
             }
+            Record::Cosmetic { item } => {
+                if self.cosmetics.get(&item.id) == Some(item) {
+                    false
+                } else {
+                    self.cosmetics.insert(item.id.clone(), item.clone());
+                    true
+                }
+            }
+            Record::Uncosmetic { id } => self.cosmetics.remove(id).is_some(),
+            Record::Quest { quest } => {
+                if self.quests.get(&quest.id) == Some(quest) {
+                    false
+                } else {
+                    self.quests.insert(quest.id.clone(), quest.clone());
+                    true
+                }
+            }
+            Record::Unquest { id } => self.quests.remove(id).is_some(),
+            Record::Attend { id, at } => {
+                if self.attendance.get(id) == Some(at) {
+                    false
+                } else {
+                    self.attendance.insert(id.clone(), *at);
+                    true
+                }
+            }
+            Record::Unattend { id } => self.attendance.remove(id).is_some(),
+            Record::ActivateToken { at } => {
+                if self.token_activated_at == Some(*at) {
+                    false
+                } else {
+                    self.token_activated_at = Some(*at);
+                    true
+                }
+            }
+            Record::UnactivateToken => self.token_activated_at.take().is_some(),
         }
     }
 
@@ -297,6 +387,27 @@ impl Ledger {
                 };
                 writeln!(out, "{}", serde_json::to_string(&rec).map_err(bad_json)?)?;
             }
+            for item in self.cosmetics.values() {
+                let rec = Record::Cosmetic { item: item.clone() };
+                writeln!(out, "{}", serde_json::to_string(&rec).map_err(bad_json)?)?;
+            }
+            for quest in self.quests.values() {
+                let rec = Record::Quest {
+                    quest: quest.clone(),
+                };
+                writeln!(out, "{}", serde_json::to_string(&rec).map_err(bad_json)?)?;
+            }
+            for (id, at) in &self.attendance {
+                let rec = Record::Attend {
+                    id: id.clone(),
+                    at: *at,
+                };
+                writeln!(out, "{}", serde_json::to_string(&rec).map_err(bad_json)?)?;
+            }
+            if let Some(at) = self.token_activated_at {
+                let rec = Record::ActivateToken { at };
+                writeln!(out, "{}", serde_json::to_string(&rec).map_err(bad_json)?)?;
+            }
             out.flush()?;
             out.sync_data()?;
         }
@@ -313,7 +424,12 @@ impl Ledger {
             }
             return Err(e);
         }
-        self.file = Some(OpenOptions::new().create(true).append(true).open(&self.path)?);
+        self.file = Some(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)?,
+        );
         Ok(())
     }
 
@@ -322,24 +438,53 @@ impl Ledger {
             .events
             .iter()
             .map(|e| Record::Chest { event: e.clone() })
-            .chain(self.finds.values().map(|f| Record::Find { find: f.clone() }))
+            .chain(
+                self.finds
+                    .values()
+                    .map(|f| Record::Find { find: f.clone() }),
+            )
             .chain(self.passes.iter().map(|(id, p)| Record::Pass {
                 id: id.clone(),
                 level: p.level,
                 target: p.target,
             }))
+            .chain(
+                self.cosmetics
+                    .values()
+                    .map(|i| Record::Cosmetic { item: i.clone() }),
+            )
+            .chain(
+                self.quests
+                    .values()
+                    .map(|q| Record::Quest { quest: q.clone() }),
+            )
+            .chain(self.attendance.iter().map(|(id, at)| Record::Attend {
+                id: id.clone(),
+                at: *at,
+            }))
+            .chain(
+                self.token_activated_at
+                    .map(|at| Record::ActivateToken { at }),
+            )
             .collect();
         let count = self.events.len();
         let finds = self.finds.len();
+        let cosmetics = self.cosmetics.len();
         self.compact()?;
         debug_assert_eq!(self.events.len(), count);
         debug_assert_eq!(self.finds.len(), finds);
+        debug_assert_eq!(self.cosmetics.len(), cosmetics);
         self.records_applied += recs.len() as u64;
         Ok(())
     }
 
     pub fn events(&self) -> &[ChestEvent] {
         &self.events
+    }
+
+    /// Monotonic within a process: changes exactly when a record changed state.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn finds(&self) -> &BTreeMap<String, TreasureFind> {
@@ -352,6 +497,32 @@ impl Ledger {
 
     pub fn passes(&self) -> &BTreeMap<String, PassState> {
         &self.passes
+    }
+
+    pub fn cosmetics(&self) -> &BTreeMap<String, Cosmetic> {
+        &self.cosmetics
+    }
+
+    pub fn quests(&self) -> &BTreeMap<String, QuestState> {
+        &self.quests
+    }
+
+    pub fn quest(&self, id: &str) -> Option<&QuestState> {
+        self.quests.get(id)
+    }
+
+    /// When a guaranteed reward was attended, if it was.
+    pub fn attended_at(&self, id: &str) -> Option<i64> {
+        self.attendance.get(id).copied()
+    }
+
+    pub fn attendance(&self) -> &BTreeMap<String, i64> {
+        &self.attendance
+    }
+
+    /// When the Pirate Shop token was activated, if it was.
+    pub fn token_activated_at(&self) -> Option<i64> {
+        self.token_activated_at
     }
 
     pub fn path(&self) -> &Path {
@@ -414,7 +585,8 @@ mod tests {
     impl TempDir {
         fn new() -> Self {
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
-            let p = std::env::temp_dir().join(format!("doubloon-ledger-{}-{}", std::process::id(), n));
+            let p =
+                std::env::temp_dir().join(format!("doubloon-ledger-{}-{}", std::process::id(), n));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(&p).unwrap();
             TempDir(p)
@@ -439,6 +611,7 @@ mod tests {
             opened_at: 1.0,
             source,
             confidence: 1.0,
+            mode: crate::model::GameMode::Br,
         }
     }
 
@@ -448,7 +621,9 @@ mod tests {
         {
             let mut l = Ledger::open(dir.ledger()).unwrap();
             assert!(l
-                .append(Record::Chest { event: event("m1", "c1", Source::Replay) })
+                .append(Record::Chest {
+                    event: event("m1", "c1", Source::Replay)
+                })
                 .unwrap());
             assert_eq!(l.events().len(), 1);
         }
@@ -456,7 +631,9 @@ mod tests {
         assert_eq!(l.events().len(), 1, "reload must see the row");
         // The same row again: no new line, no new row.
         assert!(!l
-            .append(Record::Chest { event: event("m1", "c1", Source::Replay) })
+            .append(Record::Chest {
+                event: event("m1", "c1", Source::Replay)
+            })
             .unwrap());
         assert_eq!(l.events().len(), 1);
         assert_eq!(l.duplicates, 1);
@@ -466,14 +643,31 @@ mod tests {
     fn replay_supersedes_live_and_seals_the_match() {
         let dir = TempDir::new();
         let mut l = Ledger::open(dir.ledger()).unwrap();
-        l.append(Record::Chest { event: event("m1", "live-1", Source::Ocr) }).unwrap();
-        l.append(Record::Chest { event: event("m1", "live-2", Source::Ocr) }).unwrap();
-        l.append(Record::Chest { event: event("m1", "actor-9", Source::Replay) }).unwrap();
-        l.append(Record::Supersede { match_id: "m1".into(), source: Source::Ocr }).unwrap();
+        l.append(Record::Chest {
+            event: event("m1", "live-1", Source::Ocr),
+        })
+        .unwrap();
+        l.append(Record::Chest {
+            event: event("m1", "live-2", Source::Ocr),
+        })
+        .unwrap();
+        l.append(Record::Chest {
+            event: event("m1", "actor-9", Source::Replay),
+        })
+        .unwrap();
+        l.append(Record::Supersede {
+            match_id: "m1".into(),
+            source: Source::Ocr,
+        })
+        .unwrap();
         assert_eq!(l.events().len(), 1);
         assert_eq!(l.events()[0].source, Source::Replay);
         // A later live row for a sealed match must not sneak back in.
-        assert!(!l.append(Record::Chest { event: event("m1", "live-3", Source::Ocr) }).unwrap());
+        assert!(!l
+            .append(Record::Chest {
+                event: event("m1", "live-3", Source::Ocr)
+            })
+            .unwrap());
         assert_eq!(l.events().len(), 1);
     }
 
@@ -488,8 +682,15 @@ mod tests {
                 })
                 .unwrap();
             }
-            l.append(Record::Chest { event: event("m1", "live-1", Source::Ocr) }).unwrap();
-            l.append(Record::Supersede { match_id: "m1".into(), source: Source::Ocr }).unwrap();
+            l.append(Record::Chest {
+                event: event("m1", "live-1", Source::Ocr),
+            })
+            .unwrap();
+            l.append(Record::Supersede {
+                match_id: "m1".into(),
+                source: Source::Ocr,
+            })
+            .unwrap();
             l.append(Record::Find {
                 find: TreasureFind {
                     item_id: "jam-london".into(),
@@ -514,15 +715,33 @@ mod tests {
         let dir = TempDir::new();
         {
             let mut l = Ledger::open(dir.ledger()).unwrap();
-            l.append(Record::Chest { event: event("m1", "live-1", Source::Ocr) }).unwrap();
-            l.append(Record::Chest { event: event("m1", "actor-9", Source::Replay) }).unwrap();
-            l.append(Record::Supersede { match_id: "m1".into(), source: Source::Ocr }).unwrap();
+            l.append(Record::Chest {
+                event: event("m1", "live-1", Source::Ocr),
+            })
+            .unwrap();
+            l.append(Record::Chest {
+                event: event("m1", "actor-9", Source::Replay),
+            })
+            .unwrap();
+            l.append(Record::Supersede {
+                match_id: "m1".into(),
+                source: Source::Ocr,
+            })
+            .unwrap();
             l.compact().unwrap();
         }
         let mut l = Ledger::open(dir.ledger()).unwrap();
         assert_eq!(l.events().len(), 1);
-        assert!(!l.append(Record::Chest { event: event("m1", "live-2", Source::Ocr) }).unwrap());
-        assert_eq!(l.events().len(), 1, "a rewrite must not reopen a sealed match");
+        assert!(!l
+            .append(Record::Chest {
+                event: event("m1", "live-2", Source::Ocr)
+            })
+            .unwrap());
+        assert_eq!(
+            l.events().len(),
+            1,
+            "a rewrite must not reopen a sealed match"
+        );
     }
 
     #[test]
@@ -533,11 +752,18 @@ mod tests {
         {
             let mut l = Ledger::open(dir.ledger()).unwrap();
             assert!(l
-                .append(Record::Supersede { match_id: "m1".into(), source: Source::Ocr })
+                .append(Record::Supersede {
+                    match_id: "m1".into(),
+                    source: Source::Ocr
+                })
                 .unwrap());
         }
         let mut l = Ledger::open(dir.ledger()).unwrap();
-        assert!(!l.append(Record::Chest { event: event("m1", "late", Source::Ocr) }).unwrap());
+        assert!(!l
+            .append(Record::Chest {
+                event: event("m1", "late", Source::Ocr)
+            })
+            .unwrap());
         assert!(l.events().is_empty());
     }
 
@@ -546,7 +772,10 @@ mod tests {
         let dir = TempDir::new();
         {
             let mut l = Ledger::open(dir.ledger()).unwrap();
-            l.append(Record::Chest { event: event("m1", "c1", Source::Replay) }).unwrap();
+            l.append(Record::Chest {
+                event: event("m1", "c1", Source::Replay),
+            })
+            .unwrap();
         }
         // A crash mid-write: no newline, half a record.
         let mut text = std::fs::read_to_string(dir.ledger()).unwrap();
@@ -555,17 +784,27 @@ mod tests {
 
         let mut l = Ledger::open(dir.ledger()).unwrap();
         assert_eq!(l.events().len(), 1);
-        l.append(Record::Chest { event: event("m1", "c2", Source::Replay) }).unwrap();
+        l.append(Record::Chest {
+            event: event("m1", "c2", Source::Replay),
+        })
+        .unwrap();
         drop(l);
         let l = Ledger::open(dir.ledger()).unwrap();
-        assert_eq!(l.events().len(), 2, "the record after a torn tail must parse");
+        assert_eq!(
+            l.events().len(),
+            2,
+            "the record after a torn tail must parse"
+        );
     }
 
     #[test]
     fn a_corrupt_line_is_counted_not_fatal() {
         let dir = TempDir::new();
         let mut l = Ledger::open(dir.ledger()).unwrap();
-        l.append(Record::Chest { event: event("m1", "c1", Source::Replay) }).unwrap();
+        l.append(Record::Chest {
+            event: event("m1", "c1", Source::Replay),
+        })
+        .unwrap();
         drop(l);
         let mut text = std::fs::read_to_string(dir.ledger()).unwrap();
         text.push_str("{\"op\":\"chest\",\"event\":{oops\n");
@@ -607,8 +846,158 @@ mod tests {
         assert!(l.append(Record::Find { find: find.clone() }).unwrap());
         assert!(!l.append(Record::Find { find: find.clone() }).unwrap());
         assert!(l.owns("load-plunder"));
-        assert!(l.append(Record::Unfind { item_id: "load-plunder".into() }).unwrap());
+        assert!(l
+            .append(Record::Unfind {
+                item_id: "load-plunder".into()
+            })
+            .unwrap());
         assert!(!l.owns("load-plunder"));
+    }
+
+    #[test]
+    fn cosmetics_update_remove_and_survive_compaction() {
+        let dir = TempDir::new();
+        let path = dir.ledger();
+        let skin = Cosmetic {
+            id: "outfit-midas".into(),
+            name: "Midas".into(),
+            kind: "outfit".into(),
+            rarity: "Legendary".into(),
+            source: "Item Shop".into(),
+        };
+        {
+            let mut l = Ledger::open(&path).unwrap();
+            assert!(l.append(Record::Cosmetic { item: skin.clone() }).unwrap());
+            // The same row again is not a new fact.
+            assert!(!l.append(Record::Cosmetic { item: skin.clone() }).unwrap());
+            let mut rarer = skin.clone();
+            rarer.rarity = "Mythic".into();
+            assert!(l.append(Record::Cosmetic { item: rarer }).unwrap());
+            l.compact().unwrap();
+        }
+        let mut reopened = Ledger::open(&path).unwrap();
+        assert_eq!(reopened.cosmetics().len(), 1);
+        assert_eq!(reopened.cosmetics()["outfit-midas"].rarity, "Mythic");
+        assert!(reopened
+            .append(Record::Uncosmetic {
+                id: "outfit-midas".into()
+            })
+            .unwrap());
+        assert!(reopened.cosmetics().is_empty());
+    }
+
+    #[test]
+    fn the_revision_moves_only_when_state_changes() {
+        let dir = TempDir::new();
+        let mut l = Ledger::open(dir.ledger()).unwrap();
+        let start = l.revision();
+        assert!(l
+            .append(Record::Chest {
+                event: event("m1", "c1", Source::Replay)
+            })
+            .unwrap());
+        let after = l.revision();
+        assert!(after > start, "an append is a change");
+        // A duplicate is not: a poll cache keyed on this must not be invalidated
+        // by a rescan writing nothing.
+        assert!(!l
+            .append(Record::Chest {
+                event: event("m1", "c1", Source::Replay)
+            })
+            .unwrap());
+        assert_eq!(l.revision(), after);
+        // Compaction rewrites the file; the resolved state is unchanged.
+        l.compact().unwrap();
+        assert_eq!(l.revision(), after);
+    }
+
+    #[test]
+    fn attendance_is_newest_wins_and_survives_compaction() {
+        let dir = TempDir::new();
+        let path = dir.ledger();
+        {
+            let mut l = Ledger::open(&path).unwrap();
+            assert!(l
+                .append(Record::Attend {
+                    id: "out-of-time".into(),
+                    at: 100,
+                })
+                .unwrap());
+            assert_eq!(l.attended_at("out-of-time"), Some(100));
+            // Ticking it again is not a new fact, but a corrected date is.
+            assert!(!l
+                .append(Record::Attend {
+                    id: "out-of-time".into(),
+                    at: 100,
+                })
+                .unwrap());
+            assert!(l
+                .append(Record::Attend {
+                    id: "out-of-time".into(),
+                    at: 200,
+                })
+                .unwrap());
+            l.compact().unwrap();
+        }
+        let mut reopened = Ledger::open(&path).unwrap();
+        assert_eq!(reopened.attendance().len(), 1);
+        assert_eq!(reopened.attended_at("out-of-time"), Some(200));
+        assert!(reopened
+            .append(Record::Unattend {
+                id: "out-of-time".into()
+            })
+            .unwrap());
+        assert!(reopened.attendance().is_empty());
+    }
+
+    #[test]
+    fn token_activation_is_separate_newest_wins_and_survives_compaction() {
+        let dir = TempDir::new();
+        let path = dir.ledger();
+        {
+            let mut l = Ledger::open(&path).unwrap();
+            assert_eq!(l.token_activated_at(), None);
+            assert!(l.append(Record::ActivateToken { at: 100 }).unwrap());
+            assert_eq!(l.token_activated_at(), Some(100));
+            // The same date twice is not a new fact.
+            assert!(!l.append(Record::ActivateToken { at: 100 }).unwrap());
+            assert!(l.append(Record::ActivateToken { at: 200 }).unwrap());
+            l.compact().unwrap();
+        }
+        let mut reopened = Ledger::open(&path).unwrap();
+        assert_eq!(reopened.token_activated_at(), Some(200));
+        assert!(reopened.append(Record::UnactivateToken).unwrap());
+        assert_eq!(reopened.token_activated_at(), None);
+        drop(reopened);
+        assert_eq!(
+            Ledger::open(&path).unwrap().token_activated_at(),
+            None,
+            "undo survives a reload"
+        );
+    }
+
+    #[test]
+    fn quest_progress_is_newest_wins_and_survives_compaction() {
+        let dir = TempDir::new();
+        let path = dir.ledger();
+        let q = |have: u32| {
+            QuestState::new("Search 5 chests", "Quests", have, 5, 5_000, 1, "scan").unwrap()
+        };
+        let id = q(0).id.clone();
+        {
+            let mut l = Ledger::open(&path).unwrap();
+            assert!(l.append(Record::Quest { quest: q(1) }).unwrap());
+            // Re-scanning the same screen is not a new fact.
+            assert!(!l.append(Record::Quest { quest: q(1) }).unwrap());
+            assert!(l.append(Record::Quest { quest: q(4) }).unwrap());
+            assert_eq!(l.quest(&id).unwrap().have, 4);
+            l.compact().unwrap();
+        }
+        let mut reopened = Ledger::open(&path).unwrap();
+        assert_eq!(reopened.quests().len(), 1);
+        assert_eq!(reopened.quest(&id).unwrap().have, 4);
+        assert!(reopened.append(Record::Unquest { id: id.clone() }).unwrap());
+        assert!(reopened.quests().is_empty());
     }
 
     #[test]

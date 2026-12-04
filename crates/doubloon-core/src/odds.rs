@@ -181,7 +181,12 @@ mod tests {
     #[test]
     fn reproduces_every_ladder_step() {
         // §3's table, ±2 chests for ceil-vs-round in the document.
-        let table = [(0.10, 14_487u64), (0.25, 39_556), (0.50, 95_307), (0.90, 316_604)];
+        let table = [
+            (0.10, 14_487u64),
+            (0.25, 39_556),
+            (0.50, 95_307),
+            (0.90, 316_604),
+        ];
         for (confidence, expected) in table {
             let n = chests_for_confidence(TOKEN, confidence).expect("finite");
             assert!(
@@ -196,7 +201,11 @@ mod tests {
     fn treasure_hours_rate_is_the_base_rate_over_the_multiplier() {
         assert!(close(one_in(effective_p(TOKEN, 1.5)), 91_666.67, 0.1));
         assert!(close(one_in(effective_p(TOKEN, 2.0)), 68_750.0, 0.1));
-        assert!(close(one_in(effective_p(Category::Vehicle.rate(), 10.0)), 781.3, 0.1));
+        assert!(close(
+            one_in(effective_p(Category::Vehicle.rate(), 10.0)),
+            781.3,
+            0.1
+        ));
     }
 
     #[test]
@@ -210,7 +219,10 @@ mod tests {
         ]);
         let avg = p_at_least_one(TOKEN, 1_000.0 + 2.0 * 350.0);
         // Agree to four decimal places of a percentage, as §3 claims.
-        assert!((pct(mixed) - pct(avg)).abs() < 1e-4, "mixed={mixed} avg={avg}");
+        assert!(
+            (pct(mixed) - pct(avg)).abs() < 1e-4,
+            "mixed={mixed} avg={avg}"
+        );
         assert!(close(pct(mixed), 1.2288, 0.0002), "got {}%", pct(mixed));
     }
 
@@ -232,9 +244,17 @@ mod tests {
         // §4 of the design: any treasure is 1 in 62 in a normal week and 1 in
         // 21 during Golden Week. These reproduce Epic's two published figures.
         let normal = catalog::any_treasure_normal();
-        assert!(close(one_in(normal), 62.5, 0.1), "normal {}", one_in(normal));
+        assert!(
+            close(one_in(normal), 62.5, 0.1),
+            "normal {}",
+            one_in(normal)
+        );
         let golden = catalog::any_treasure_golden();
-        assert!(close(one_in(golden), 20.6, 0.05), "golden {}", one_in(golden));
+        assert!(
+            close(one_in(golden), 20.6, 0.05),
+            "golden {}",
+            one_in(golden)
+        );
         // Five gizmos at 1:635 must aggregate to Epic's 1:127.
         assert!(close(one_in(Category::Gizmo.rate() * 5.0), 127.0, 0.01));
 

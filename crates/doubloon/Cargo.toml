@@ -10,6 +10,13 @@ description = "A Fortnite companion that costs no frames: native capture, native
 name = "doubloon"
 path = "src/main.rs"
 
+# The background reader: no window, no console, no tray. It shares this
+# crate's capture and OCR modules, so it is a second front end, not a second
+# implementation.
+[[bin]]
+name = "doubloon-eye"
+path = "src/eye.rs"
+
 [dependencies]
 doubloon-core = { path = "../doubloon-core" }
 serde = { version = "1", features = ["derive"] }
